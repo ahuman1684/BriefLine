@@ -489,3 +489,17 @@ table.bt th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06e
 .composer-b > *, .composer-files > * { min-width: 0; }
 @media (max-width: 1080px) { .composer-b { grid-template-columns: minmax(0, 1fr); } .composer-files { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 @media (max-width: 640px) { .composer-files { grid-template-columns: minmax(0, 1fr); } .composer-h { flex-wrap: wrap; } }
+
+/* product type picker + non-food sample packs */
+.catpick { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.catpick select { width: auto; padding: 6px 10px; font-size: 13px; }
+.catrules { white-space: nowrap; }
+.gallery.packs { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.gallery.packs .gi { background-size: contain; background-repeat: no-repeat; background-position: center; background-color: #f4f2ee; }
+.gallery.packs .gt .chip { margin-right: 4px; }
+@media (max-width: 720px) {
+  .composer-h { flex-wrap: wrap; }
+  .catpick { margin-left: 0; width: 100%; }
+  .catpick select { flex: 1; min-width: 0; }
+  .catrules { white-space: normal; }
+}

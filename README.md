@@ -11,6 +11,26 @@ BriefLine reads the current artwork PDF and a change email. It then:
 - applies the approved changes to the artwork in the pack's own fonts;
 - re-reads the draft and runs a launch-readiness check before anything goes to print.
 
+## Any packaging, not just food
+
+The engine (reading the dieline, finding knock-ons, editing in the embedded fonts, verifying) is the same for
+every carton, box or label. The **product type** picks the rulebook. It is detected from the printed copy and
+the content sheet, with the evidence shown, and the user can override it in the composer or in the workspace.
+
+| Product type | Rule pack (US) | Examples of what it catches |
+|---|---|---|
+| Food & beverage | 21 CFR 101, FALCPA, USDA organic, GS1 | %DV and calories, servings × size, allergens, "no added sugar" vs ingredients |
+| Cosmetics & fragrance | 21 CFR 701 / 740, MoCRA, GS1 | mL vs fl oz arithmetic, missing adverse-event contact, flammability warning for alcohol-based products |
+| Pharmaceutical | 21 CFR 201 / 207.35, DSCSA, GS1 | NDC format and consistency on every panel, UPC that encodes the NDC, Rx only, lot/expiry, strength on every panel, OTC inactive-ingredient order |
+| General merchandise | 19 CFR 134, FTC, GS1 | country of origin, GTIN check digits, style and colour consistent across panels and with the product sheet |
+
+Knock-ons follow the category. A new strength changes every panel that states it, plus the NDC product code
+and the GTIN. A new pack count keeps the blister layout adding up (3 × 10 → 9 × 10). A new colourway changes the
+end label and the side panel, syncs the product sheet and raises a new-GTIN question.
+
+Three sample packs with fictional brands and planted errors ship with the app (`samples/categories`, built by
+`scripts/make_category_samples.py`): an eau de parfum carton, a running-shoe box and an Rx tablet carton.
+
 ## Two ways to use it
 
 The homepage has one composer with two modes:
@@ -99,6 +119,10 @@ content sheet ─► cells ─────────────────�
 ## Results (`python -m eval.run_eval`)
 
 See [`eval/results.md`](eval/results.md). On mock fixtures: 28/28 expected rows and 12/12 expected questions are found across four emails, with 0 must-not violations and 0 unexpected pixel changes.
+
+Non-food packs (`python -m eval.run_eval categories`, results in `eval/categories/results_*.md`): perfume, shoe box
+and Rx carton. Mock, Gemini 3.5 Flash Lite and Groq gpt-oss-120b each find 19/19 rows and 6/6 questions, with 0
+must-not violations, 4/4 planted errors caught, and every applied edit verified on the draft.
 
 ## Run it
 

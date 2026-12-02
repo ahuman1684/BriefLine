@@ -1,6 +1,6 @@
 # Esko AIForge 500-product benchmark
 
-Validator: `briefline.checks.content_match` (no LLM). 500 records in 1.6s (3 ms per product, parallel).
+Validator: `briefline.checks.content_match` (no LLM). 500 records in 1.4s (3 ms per product, parallel).
 
 | Split | Records | Status accuracy | Finding precision | Finding recall | F1 | False alarms on PASS |
 |---|---|---|---|---|---|---|

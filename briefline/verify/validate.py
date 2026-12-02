@@ -69,13 +69,16 @@ def cv_checks(pdf: str, art: Artwork, changed_ids: set[str] | None = None) -> tu
     def f(check, status, message, **kw):
         out.append(Finding(id=f"V{len(out) + 1}", check=check, status=status, message=message, **kw))
 
+    from ..categories import category_of
+    cat = category_of(art)
     bc = next(iter(art.of_kind("barcode")), None)
     barcode = {}
     if bc:
         barcode = cv.decode_upca(page, bc.bbox)
         if barcode.get("ok"):
             f("Barcode decodes", "pass" if barcode["check_ok"] else "fail",
-              f"Decoded UPC-A {barcode['pretty']} from the bar geometry; check digit {'valid' if barcode['check_ok'] else 'INVALID'}",
+              f"Decoded {barcode.get('symbology', 'UPC-A')} {barcode['pretty']} from the bar geometry; check digit "
+              f"{'valid' if barcode['check_ok'] else 'INVALID'}",
               evidence=f"module {barcode['module_mm']} mm, magnification {barcode['magnification']:.0%}, width {barcode['width_mm']} mm",
               cite="GS1 General Specifications", element_ids=[bc.id])
             if barcode["magnification"] < 0.8:
@@ -90,10 +93,11 @@ def cv_checks(pdf: str, art: Artwork, changed_ids: set[str] | None = None) -> tu
         if h is None:
             continue
         ok = h >= REQUIRED_O_HEIGHT_IN - 0.002
-        f("Minimum type size", "pass" if ok else "fail",
+        f("Minimum type size", "pass" if ok else ("fail" if cat in ("food", "cosmetics") else "review"),
           f"{e.kind.capitalize()}: lowercase “o” is {h * 25.4:.2f} mm, minimum is 1.59 mm (1/16 in)",
           evidence=f"Measured from rendered glyphs at 1200 dpi in {e.location}", expected="≥ 1.59 mm",
-          found=f"{h * 25.4:.2f} mm", cite="21 CFR 101.2(c)", element_ids=[e.id])
+          found=f"{h * 25.4:.2f} mm", cite={"food": "21 CFR 101.2(c)", "cosmetics": "21 CFR 701.2(b)"}.get(cat, "Legibility; 1/16 in house minimum"),
+          element_ids=[e.id])
     pdp = next((p for p in art.panels if "principal" in p.name.lower()), None)
     for e in art.of_kind("net_weight"):
         if pdp and e.panel == pdp.name:
@@ -103,7 +107,8 @@ def cv_checks(pdf: str, art: Artwork, changed_ids: set[str] | None = None) -> tu
             if h:
                 f("Net quantity type size", "pass" if h >= need else "fail",
                   f"Net quantity is {h * 25.4:.1f} mm tall; a {area:.0f} sq in front panel needs {need * 25.4:.1f} mm",
-                  cite="21 CFR 101.105(i)", element_ids=[e.id])
+                  cite={"cosmetics": "21 CFR 701.13(i)", "pharma": "21 CFR 201.62(i)", "general": "16 CFR 500.21"}.get(
+                      cat, "21 CFR 101.105(i)"), element_ids=[e.id])
     for e in art.elements:
         if e.hidden or e.kind in ("logo", "barcode", "hidden_text"):
             continue
@@ -271,9 +276,14 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
                 c.append("Old copy covered by a background patch (image artwork)")
                 old = ""
             if old and len(d.norm(old)) > 6 and not removal:
+                # look where this row edited: the same words may rightly stay in another element (its own row, or kept)
+                boxes = [pymupdf.Rect(e.bbox) for e in (art1.by_id(i) for i in r.element_ids) if e] + \
+                    ([pymupdf.Rect(ar.rect)] if ar.rect else [])
+                local = " ".join(d.norm(e.text) for e in art2.elements if not e.hidden and
+                                 any(pymupdf.Rect(e.bbox).intersects(b) for b in boxes)) if boxes else text2
                 # old copy may legitimately survive inside the new copy ("No artificial colors" -> "... or flavors")
                 n_old, n_new = d.norm(old), d.norm(new or "")
-                if text2.count(n_old) > n_new.count(n_old) * max(1, text2.count(n_new)):
+                if local.count(n_old) > n_new.count(n_old) * max(1, local.count(n_new)):
                     c.append(f"Old text still present: “{old[:50]}”")
                     status = "failed"
                 else:

@@ -1,6 +1,6 @@
 """Computer-vision checks on rendered artwork and its vector geometry.
 
-- UPC-A decoding straight from the bar geometry (no barcode library, no guessing).
+- UPC-A / EAN-13 decoding straight from the bar geometry (no barcode library, no guessing).
 - Lowercase "o" / x-height measured from rendered ink, in inches (21 CFR 101.2(c): at least 1/16 in).
 - Text/background contrast from sampled pixels (WCAG ratio).
 - Pixel diff between two versions with connected components, to prove only approved regions changed.
@@ -15,6 +15,9 @@ import pymupdf
 L_CODES = {"0001101": 0, "0011001": 1, "0010011": 2, "0111101": 3, "0100011": 4,
            "0110001": 5, "0101111": 6, "0111011": 7, "0110111": 8, "0001011": 9}
 R_CODES = {"".join("1" if b == "0" else "0" for b in k): v for k, v in L_CODES.items()}
+G_CODES = {k[::-1]: v for k, v in R_CODES.items()}  # EAN-13 even-parity set
+EAN_FIRST = {"LLLLLL": 0, "LLGLGG": 1, "LLGGLG": 2, "LLGGGL": 3, "LGLLGG": 4, "LGGLLG": 5, "LGGGLL": 6, "LGLGLG": 7,
+             "LGLGGL": 8, "LGGLGL": 9}
 
 
 def _img(page: pymupdf.Page, dpi: int, clip=None, gray=False) -> np.ndarray:
@@ -48,18 +51,24 @@ def decode_upca(page: pymupdf.Page, bbox) -> dict:
     s = "".join(bits)
     if s[:3] != "101" or s[45:50] != "01010" or s[92:] != "101":
         return {"ok": False, "reason": "guard patterns not found", "module_pt": round(mod, 3)}
-    digits = []
+    digits, parity = [], ""
     for i in range(6):
-        digits.append(L_CODES.get(s[3 + 7 * i: 10 + 7 * i]))
+        seg = s[3 + 7 * i: 10 + 7 * i]
+        digits.append(L_CODES.get(seg, G_CODES.get(seg)))
+        parity += "L" if seg in L_CODES else "G"
     for i in range(6):
         digits.append(R_CODES.get(s[50 + 7 * i: 57 + 7 * i]))
-    if None in digits:
+    first = EAN_FIRST.get(parity)
+    if None in digits or first is None:
         return {"ok": False, "reason": "unreadable symbol", "module_pt": round(mod, 3)}
-    check = (10 - (3 * sum(digits[0:11:2]) + sum(digits[1:11:2])) % 10) % 10
-    code = "".join(map(str, digits))
+    full = ([first] if first else []) + digits  # all-L parity is UPC-A (EAN-13 with a leading 0)
+    body = full[:-1]
+    check = (10 - sum(v * (3 if i % 2 == 0 else 1) for i, v in enumerate(reversed(body))) % 10) % 10
+    code = "".join(map(str, full))
     x_mag = mod / (0.33 * 72 / 25.4)  # nominal module 0.33 mm
-    return {"ok": True, "code": code, "pretty": f"{code[0]} {code[1:6]} {code[6:11]} {code[11]}",
-            "check_ok": check == digits[11], "module_mm": round(mod * 25.4 / 72, 3), "magnification": round(x_mag, 2),
+    pretty = f"{code[0]} {code[1:6]} {code[6:11]} {code[11]}" if len(code) == 12 else f"{code[0]} {code[1:7]} {code[7:]}"
+    return {"ok": True, "code": code, "symbology": "UPC-A" if len(code) == 12 else "EAN-13", "pretty": pretty,
+            "check_ok": check == full[-1], "module_mm": round(mod * 25.4 / 72, 3), "magnification": round(x_mag, 2),
             "width_mm": round((x1 - x0) * 25.4 / 72, 1)}
 
 

@@ -17,13 +17,19 @@ const KIND_COLOR = {
   ingredients: "#2a66d9", allergen: "#cf3b3b", dietary: "#11865a", net_weight: "#b86e00", nfp: "#0e7490",
   marketing_copy: "#7c5cff", claim_badge: "#c026d3", claim_text: "#c026d3", brand_copy: "#94a3b8", barcode: "#17142b",
   logo: "#11865a", storage: "#64748b", producer: "#64748b", nutrition_badges: "#0e7490", hidden_text: "#cf3b3b",
+  active_ingredient: "#2a66d9", warning: "#cf3b3b", ndc: "#b86e00", rx_only: "#cf3b3b", lot_exp: "#64748b", origin: "#64748b",
+  directions: "#64748b", spec_field: "#b86e00",
 };
 const ORIGIN_LABEL = { requested: "Requested", knock_on: "Knock-on", ai_suggestion: "AI suggestion" };
 const S = {
   st: null, step: "inputs", sel: null, filter: "all", samples: [], sample: null, files: { artwork: null, sheet: null },
   health: null, chat: {}, vt: {}, signed: {}, editing: false, compare: 55, layer: "after", busy: false, lowerTab: "keep",
-  page: "home", mode: "revise", sampleProduct: null, products: [], heroCut: 62,
+  page: "home", mode: "revise", sampleProduct: null, products: [], heroCut: 62, packs: [], samplePack: null, category: "auto",
 };
+const CATEGORIES = [["auto", "Auto-detect product type"], ["food", "Food & beverage"], ["cosmetics", "Cosmetics & fragrance"],
+  ["pharma", "Pharmaceutical"], ["general", "General merchandise"]];
+const CAT_RULES = { food: "21 CFR 101 · FALCPA · GS1", cosmetics: "21 CFR 701 · MoCRA · GS1", pharma: "21 CFR 201 · NDC · DSCSA · GS1",
+  general: "Country of origin · GS1 variants" };
 
 // ------------------------------------------------------------------ api
 async function api(path, { method = "GET", json, form } = {}) {
@@ -322,8 +328,8 @@ async function analyse() {
   if (mode === "revise" && email.length < 10) return toast("Describe the change, or paste the email from your product team.", true);
   const steps = mode === "validate"
     ? ["Reading vector text, fonts and layers (OCR for images)", "Detecting panels and hidden text", "Comparing with the approved content sheet",
-       "Decoding the barcode from its bars", "Measuring type size and contrast", "Applying FDA, GS1 and allergen rules"]
-    : ["Reading vector text, fonts and layers (OCR for images)", "Detecting dieline panels and hidden text", "Locating certification marks (vision)",
+       "Decoding the barcode from its bars", "Measuring type size and contrast", "Applying the rule pack for this product type"]
+    : ["Reading vector text, fonts and layers (OCR for images)", "Detecting dieline panels and hidden text", "Recognising the product type",
        "Extracting requested changes from the email", "Tracing knock-on changes (rules + LLM)", "Measuring fit and writing designer guidance"];
   const ov = document.createElement("div");
   ov.className = "loading";
@@ -338,6 +344,8 @@ async function analyse() {
     f.append("email", email);
     f.append("mode", mode);
     if (S.sampleProduct && !S.files.artwork) f.append("sample_product", S.sampleProduct);
+    if (S.samplePack && !S.files.artwork) f.append("sample_pack", S.samplePack);
+    f.append("category", S.category || "auto");
     if (S.files.artwork) f.append("artwork", S.files.artwork);
     if (S.files.sheet) f.append("sheet", S.files.sheet);
     const st = await api("/api/session", { method: "POST", form: f });
@@ -369,7 +377,8 @@ const FAQ = [
   ["What files can I use?", "Vector PDFs exported from packaging tools work best: text, fonts and layers are read exactly. Multi-page proofs are laid side by side. Images (PNG, JPG, WEBP, TIFF) are read with OCR; edits on images are applied as patches and flagged for the designer."],
   ["Does it change my original file?", "No. Approved rows are applied to a copy (draft v2). The engine edits only the drawing instructions inside each approved change; a pixel comparison proves nothing else on the file moved."],
   ["Where is AI used, and what if it is wrong?", "A language model reads the request, looks for knock-on effects the rules missed and writes designer instructions. Code checks every quote, element and cell it returns; its suggestions start unapproved and can never fail a check on their own."],
-  ["Which regulations does it check?", "US packaging rules for the prototype: net quantity (21 CFR 101.105), Nutrition Facts and servings (101.9), ingredient order (101.4), claims (101.60), allergens (FALCPA), type size (101.2), GTIN rules (GS1). Summaries are for prototyping, not legal advice."],
+  ["Is it only for food packs?", "No. The product type is detected from the pack and the content sheet (or chosen by you) and picks the rule pack: food, cosmetics and fragrance, pharmaceuticals, or general merchandise such as footwear and electronics. Reading, editing and verifying the artwork work the same for every carton, box or label."],
+  ["Which regulations does it check?", "US rules for the prototype. Food: net quantity (21 CFR 101.105), Nutrition Facts (101.9), ingredients (101.4), claims (101.60), allergens (FALCPA). Cosmetics: 21 CFR 701, warnings (740), MoCRA adverse-event contact. Pharma: NDC format and consistency (207.35), Rx only (201.100), lot and expiry (201.17), strength and quantity. Every pack: GS1 GTIN check digits and variant rules, country of origin. Summaries are for prototyping, not legal advice."],
   ["Can I check an artwork without changing it?", "Yes. Choose ‘Validate artwork’, upload the artwork and its approved content sheet, and get a launch check with every finding marked on the proof."],
   ["What happens to my files?", "They stay on this server for a few hours to build your results, then they are deleted. Nothing is shared with other users."],
 ];
@@ -377,19 +386,21 @@ const FAQ = [
 function viewHome(m) {
   const prods = S.products;
   const sel = prods.find((p) => p.record_id === S.sampleProduct);
-  const artName = S.files.artwork?.name || (sel ? `${sel.product_name} (benchmark ${sel.record_id})` : "Dancing Fish Berry Crunch · 480 g US carton (sample)");
-  const artThumb = S.files.artwork ? (S.artPreview || "") : (sel ? `assets/bench/${sel.record_id}.jpg` : "assets/sample_thumb.png");
+  const pack = !S.files.artwork && S.packs.find((p) => p.id === S.samplePack);
+  const artName = S.files.artwork?.name || (sel ? `${sel.product_name} (benchmark ${sel.record_id})` : pack ? `${pack.brand} · ${pack.name.toLowerCase()} (sample, fictional brand)`
+    : "Dancing Fish Berry Crunch · 480 g US carton (sample)");
+  const artThumb = S.files.artwork ? (S.artPreview || "") : (sel ? `assets/bench/${sel.record_id}.jpg` : pack ? pack.thumb : "assets/sample_thumb.png");
   const sample = S.samples.find((x) => x.id === S.sample) || S.samples[0];
-  const prompt = S.emailText ?? (sel ? "" : sample?.text ?? "");
+  const prompt = S.emailText ?? (sel ? "" : pack ? pack.email : sample?.text ?? "");
   m.innerHTML = `
   <section class="hero2"><div class="home-wrap">
     <div>
       <div class="kicker">Packaging artwork, revised and verified</div>
       <h1>Change the pack.<br><em>Keep the launch date.</em></h1>
-      <p class="sub">Upload the current artwork and say what changed. BriefLine finds every element on the pack that has to move, writes the designer's brief, applies the approved edits to the file, and checks the result against FDA, GS1 and your approved content before it goes to print.</p>
+      <p class="sub">Upload the current artwork and say what changed: a cereal carton, a perfume box, a shoe box or a drug carton. BriefLine finds every element on the pack that has to move, writes the designer's brief, applies the approved edits to the file, and checks the result against the rules for that product type and your approved content before it goes to print.</p>
       <div class="cta-row"><button class="btn primary big" data-home="start-revise">Start a revision ⟶</button>
         <button class="btn big" data-home="start-validate">Validate an artwork</button></div>
-      <div class="trustline"><span>Vector PDFs and images</span><span>Every change traced to its source</span><span>AI proposes, code verifies</span></div>
+      <div class="trustline"><span>Food, cosmetics, pharma, general goods</span><span>Vector PDFs and images</span><span>Every change traced to its source</span><span>AI proposes, code verifies</span></div>
     </div>
     <div class="shot">
       <div class="frame"><div class="bar"><i></i><i></i><i></i></div><div class="img"><img src="assets/carton_hero.jpg" alt="Packaging dieline with review pins">
@@ -424,7 +435,9 @@ function viewHome(m) {
     <div class="composer">
       <div class="composer-h"><div class="seg"><button data-mode="revise" class="${S.mode === "revise" ? "on" : ""}">Revise artwork</button>
         <button data-mode="validate" class="${S.mode === "validate" ? "on" : ""}">Validate artwork</button></div>
-        <span class="muted small" style="margin-left:auto">US market · FDA 21 CFR 101 · GS1 · FALCPA</span></div>
+        <label class="catpick"><span class="muted small">Product type</span><select id="hCat" class="input">${CATEGORIES.map(([k, l]) =>
+          `<option value="${k}" ${S.category === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <span class="muted small catrules">${S.category === "auto" ? "US rules · detected from the pack" : "US · " + CAT_RULES[S.category]}</span></div>
       <div class="composer-b">
         <div class="composer-files">
           <label class="fdrop" id="dArt"><div class="lab">Artwork <span class="muted tiny">PDF, PNG, JPG</span></div>
@@ -432,25 +445,31 @@ function viewHome(m) {
             <div class="nm">${esc(artName)}</div>
             <input type="file" id="hArt" accept="application/pdf,image/png,image/jpeg,image/webp,image/tiff" hidden></label>
           <label class="fdrop" id="dSheet"><div class="lab">Content sheet <span class="muted tiny">XLSX, optional</span></div>
-            <div class="nm">${esc(S.files.sheet?.name || (S.files.artwork ? "None (optional)" : sel ? `Approved content for ${sel.record_id}` : "Berry Crunch content sheet (sample)"))}</div>
+            <div class="nm">${esc(S.files.sheet?.name || (S.files.artwork ? "None (optional)" : sel ? `Approved content for ${sel.record_id}` : pack ? (pack.id === "shoebox" ? "AeroPace 3 product sheet (sample)" : "None (optional)") : "Berry Crunch content sheet (sample)"))}</div>
             <input type="file" id="hSheet" accept=".xlsx" hidden></label>
-          ${S.files.artwork || S.files.sheet || sel ? `<button class="btn ghost small" id="resetFiles">↺ Back to the sample carton</button>` : ""}
+          ${S.files.artwork || S.files.sheet || sel || pack ? `<button class="btn ghost small" id="resetFiles">↺ Back to the sample carton</button>` : ""}
         </div>
         <div class="composer-p">
           ${S.mode === "revise" ? `
-            <div class="samples">${S.samples.map((x) => `<button data-sample="${x.id}" class="${!sel && !S.files.artwork && x.id === (sample && sample.id) && S.emailText == null ? "on" : ""}">${esc(x.name)}</button>`).join("")}</div>
+            <div class="samples">${pack ? `<button class="on">${esc(pack.name)} · sample request</button>` : S.samples.map((x) => `<button data-sample="${x.id}" class="${!sel && !S.files.artwork && x.id === (sample && sample.id) && S.emailText == null ? "on" : ""}">${esc(x.name)}</button>`).join("")}</div>
             <textarea id="hPrompt" class="input" placeholder="Describe the change, or paste the email from your product team. For example: We're moving from 480 g to 600 g, replacing honey with date syrup, and replace “old line” with “new line”.">${esc(prompt)}</textarea>`
           : `<div style="font-weight:700">What the launch check covers</div>
-            <div class="checks-list"><div>Approved content vs artwork, field by field</div><div>Net quantity format and placement</div>
-              <div>Nutrition Facts maths (%DV, calories)</div><div>Allergen declarations</div><div>Claims vs ingredients</div>
-              <div>Barcode decoded from the bars</div><div>Minimum type size, measured</div><div>Hidden or unreadable text</div></div>
+            <div class="checks-list"><div>Approved content vs artwork, field by field</div><div>Net quantity: units, maths, placement</div>
+              <div>Food: Nutrition Facts maths, allergens, claims</div><div>Cosmetics: INCI list, warnings, MoCRA contact</div>
+              <div>Pharma: NDC, Rx only, strength, lot/expiry</div><div>Any pack: GTIN check digit, origin, codes on every panel</div>
+              <div>Barcode decoded from the bars</div><div>Minimum type size, measured; hidden text</div></div>
             <div class="muted small">No prompt needed. Upload an approved content workbook (Product Info / Ingredients & Allergens / Nutrition / Claims & Storage) to compare field by field.</div>`}
           <div class="composer-f"><span class="muted tiny">Files are deleted from this server after a few hours.</span>
             <button class="btn primary big" id="hGo">${S.mode === "validate" ? "Run launch check ⟶" : "Analyse the change ⟶"}</button></div>
         </div>
       </div>
     </div>
-    ${prods.length ? `<div style="margin-top:26px" class="row-flex"><b>Or pick a product from the Esko AIForge benchmark</b>
+    ${S.packs.length ? `<div style="margin-top:26px" class="row-flex"><b>Not food? Try another kind of pack</b>
+      <span class="muted small">Fictional brands with planted errors · each comes with a sample change request</span></div>
+      <div class="gallery packs">${S.packs.map((p) => `<div class="gcard ${S.samplePack === p.id && !S.files.artwork ? "on" : ""}" data-pack="${p.id}">
+        <div class="gi" style="background-image:url(${p.thumb})"></div>
+        <div class="gb"><div class="gn">${esc(p.brand)}</div><div class="gt"><span class="chip outline">${esc(p.category_label)}</span> ${esc(p.name)}</div></div></div>`).join("")}</div>` : ""}
+    ${prods.length ? `<div style="margin-top:26px" class="row-flex"><b>Or pick a food product from the Esko AIForge benchmark</b>
       <span class="muted small">Synthetic 2-page proofs with known, injected issues</span></div>
       <div class="gallery">${prods.map((p) => `<div class="gcard ${S.sampleProduct === p.record_id && !S.files.artwork ? "on" : ""}" data-prod="${p.record_id}">
         <div class="gi" style="background-image:url(assets/bench/${p.record_id}.jpg)"></div>
@@ -546,7 +565,7 @@ function viewHome(m) {
   // composer wiring
   const pickArt = (file) => {
     if (!file) return;
-    S.files.artwork = file; S.sampleProduct = null;
+    S.files.artwork = file; S.sampleProduct = null; S.samplePack = null;
     S.artPreview = file.type.startsWith("image/") ? URL.createObjectURL(file) : "";
     if (S.emailText == null && S.mode === "revise") S.emailText = "";
     viewHome(m); $("#start").scrollIntoView({ block: "start" });
@@ -558,15 +577,21 @@ function viewHome(m) {
   dz.addEventListener("dragleave", () => dz.classList.remove("over"));
   dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("over"); pickArt(e.dataTransfer.files[0]); });
   $("#hPrompt")?.addEventListener("input", (e) => (S.emailText = e.target.value));
-  $$("[data-sample]").forEach((b) => (b.onclick = () => { S.sample = b.dataset.sample; S.emailText = null; S.sampleProduct = null; S.files = { artwork: null, sheet: null }; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
+  $$("[data-sample]").forEach((b) => (b.onclick = () => { S.sample = b.dataset.sample; S.emailText = null; S.sampleProduct = null; S.samplePack = null; S.files = { artwork: null, sheet: null }; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
   $$("[data-mode]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
+  $("#hCat").onchange = (e) => { S.category = e.target.value; $(".catrules").textContent = S.category === "auto" ? "US rules · detected from the pack" : "US · " + CAT_RULES[S.category]; };
+  $$("[data-pack]").forEach((c) => (c.onclick = () => {
+    S.samplePack = c.dataset.pack; S.sampleProduct = null; S.files = { artwork: null, sheet: null }; S.emailText = null; S.category = "auto";
+    viewHome(m); $("#start").scrollIntoView({ block: "start" });
+    toast(S.mode === "validate" ? "Sample pack selected. Run the launch check." : "Sample pack selected with its change request. Edit it or analyse as is.");
+  }));
   $$("[data-prod]").forEach((c) => (c.onclick = () => {
-    S.sampleProduct = c.dataset.prod; S.files = { artwork: null, sheet: null };
+    S.sampleProduct = c.dataset.prod; S.samplePack = null; S.files = { artwork: null, sheet: null };
     if (S.mode === "revise") S.emailText = "";
     viewHome(m); $("#start").scrollIntoView({ block: "start" });
     toast(S.mode === "validate" ? "Benchmark product selected. Run the launch check." : "Benchmark product selected. Describe a change, or switch to Validate.");
   }));
-  $("#resetFiles")?.addEventListener("click", (e) => { e.preventDefault(); S.files = { artwork: null, sheet: null }; S.sampleProduct = null; S.emailText = null; viewHome(m); $("#start").scrollIntoView({ block: "start" }); });
+  $("#resetFiles")?.addEventListener("click", (e) => { e.preventDefault(); S.files = { artwork: null, sheet: null }; S.sampleProduct = null; S.samplePack = null; S.emailText = null; viewHome(m); $("#start").scrollIntoView({ block: "start" }); });
   $("#hGo").onclick = () => { if (S.mode === "revise") S.emailText = $("#hPrompt").value; analyse(); };
   $$("[data-home]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.home.endsWith("validate") ? "validate" : "revise"; viewHome(m); $("#start").scrollIntoView({ behavior: "smooth" }); }));
   const cmp = $("#cmp");
@@ -584,7 +609,7 @@ function viewUnderstand(m) {
     copy_replace: "Copy change", copy_remove: "Remove copy", copy_add: "New copy", barcode: "Barcode", claim_change: "Claim", nutrition_change: "Nutrition", other: "Other" };
   m.innerHTML = `<div class="view">
     <div class="view-head"><div><h1>What the system read</h1>
-      <p>Text comes from the PDF's vector content, not OCR: exact characters, fonts, sizes, colours and drawing order. Dieline guides are filtered by layer, panels come from the cut and crease lines, and logos are located by vision.</p></div>
+      <p>Text comes from the PDF's vector content, not OCR: exact characters, fonts, sizes, colours and drawing order. Dieline guides are filtered by layer, panels come from the cut and crease lines, and the product type picks the rule pack.</p></div>
       <div class="actions">${st.mode === "validate" ? `<button class="btn primary" data-go="launch">Open launch check ⟶</button>`
         : `<button class="btn primary" data-go="questions">Answer ${st.progress.questions - st.progress.answered} questions ⟶</button>`}</div></div>
     ${st.input?.note ? `<div class="banner">ℹ ${esc(st.input.note)}</div>` : ""}
@@ -597,6 +622,10 @@ function viewUnderstand(m) {
           <div class="tile" style="${hidden.length ? "border-color:#f3c3c3" : ""}"><b style="color:${hidden.length ? "var(--bad)" : "inherit"}">${hidden.length}</b><span>hidden text blocks</span></div>
           <div class="tile"><b>${marks.length}</b><span>marks found by vision</span></div>
         </div>
+        ${st.category ? `<div class="card"><div class="card-h"><h3>Product type</h3><span class="chip ${st.category.source === "chosen" ? "requested" : "outline"}">${st.category.source === "chosen" ? "chosen" : "detected"}</span>
+          <select id="uCat" class="input small" style="margin-left:auto;width:auto">${CATEGORIES.map(([k, l]) => `<option value="${k}" ${(k === st.category.key && st.category.source === "chosen") || (k === "auto" && st.category.source !== "chosen") ? "selected" : ""}>${k === "auto" ? "Auto-detect (" + esc(st.category.label) + ")" : l}</option>`).join("")}</select></div>
+          <div class="card-b small"><b>${esc(st.category.label)}</b> rule pack · <span class="muted">${esc(CAT_RULES[st.category.key] || "")}</span>
+          <div class="muted tiny" style="margin-top:4px">Evidence: ${esc((st.category.evidence || []).join(", "))}</div></div></div>` : ""}
         ${st.mode === "validate" ? "" : `<div class="card"><div class="card-h"><h3>Requested in the email</h3><span class="chip outline">${st.changes.length}</span>
           <span class="muted tiny" style="margin-left:auto">${st.changes.filter((c) => c.quote_verified).length}/${st.changes.length} quotes verified in the email</span></div>
           ${st.changes.map((c) => `<div class="change"><div class="ft"><span class="chip requested">${typeLabel[c.type] || c.type}</span>
@@ -614,6 +643,10 @@ function viewUnderstand(m) {
   const v = new Viewer($("#vU"), { id: "u", src: src("v1"), height: 660, legend, onPick: (_, el) => el && focusEl(v, el) });
   v.overlay(panelsSvg() + elementsSvg());
   $$("[data-focus]").forEach((d) => (d.onclick = () => focusEl(v, d.dataset.focus)));
+  $("#uCat")?.addEventListener("change", async (e) => {
+    try { S.st = await api(`/api/session/${st.sid}/category`, { method: "POST", json: { category: e.target.value } });
+      toast(`Rule pack: ${S.st.category.label}. Brief and checks re-run.`); render(); } catch (err) { toast(err.message, true); }
+  });
 }
 function focusEl(v, id) {
   const e = elById(id);
@@ -958,6 +991,7 @@ document.addEventListener("keydown", (e) => {
 (async function init() {
   try {
     [S.health, S.samples, S.products] = await Promise.all([api("/api/health"), api("/api/samples"), api("/api/sample-products").catch(() => [])]);
+    S.packs = await api("/api/sample-packs").catch(() => []);
     S.sample = S.samples[0]?.id;
     const p = new URLSearchParams(location.search).get("passcode");
     if (p) { localStorage.setItem("bl_passcode", p); history.replaceState(null, "", location.pathname); }
