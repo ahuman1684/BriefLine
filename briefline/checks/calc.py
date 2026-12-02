@@ -24,8 +24,30 @@ def upc_check_digit(code: str) -> tuple[bool, int | None]:
     return cd == digits[11], cd
 
 
+REQUIRED = [
+    ("Net quantity statement", r"\bnet\s*(wt|weight|quantity|contents)\b|\b\d+(?:\.\d+)?\s?(?:g|kg|oz|lb|ml|fl oz|l)\b", "21 CFR 101.105"),
+    ("Ingredient statement", r"\bingredients?\b", "21 CFR 101.4"),
+    ("Nutrition Facts panel", r"nutrition\s+facts|supplement\s+facts", "21 CFR 101.9"),
+    ("Manufacturer, packer or distributor", r"manufactured|distributed|packed\s+(for|by)|produced\s+(for|by)|made\s+(for|by)", "21 CFR 101.5"),
+]
+
+
 def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]:
     F: list[Finding] = []
+    visible = [e for e in art.elements if not e.hidden and e.kind not in ("logo", "barcode")]
+    all_text = " ".join(e.text for e in visible)
+    few = len(visible) < 6 or len(all_text) < 120
+    if few:
+        _f(F, "Readable text", "review", f"Only {len(visible)} text blocks could be read" +
+           (" from this image. Photos and low-resolution images limit OCR; upload the PDF artwork or a flat export for a full check."
+            if art.raster else "."), cite="Reading confidence")
+    for name, rx, cite in REQUIRED:
+        hit = re.search(rx, all_text, re.I)
+        if hit:
+            _f(F, "Required statement", "pass", f"{name} found", cite=cite)
+        else:
+            _f(F, "Required statement", "review" if (art.raster or few) else "fail",
+               f"{name} not found" + (" (it may be present but unreadable)" if art.raster else ""), cite=cite)
     nfp_els = art.of_kind("nfp")
     nfp = d.parse_nfp(" ".join(e.text for e in nfp_els)) if nfp_els else {}
     nfp_ids = [e.id for e in nfp_els]
@@ -175,4 +197,11 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
                 if y and d.quid(y) and d.quid(y) != p:
                     _f(F, "Content sheet vs artwork", "review", f"{x} on the artwork, {y} in the content sheet",
                        evidence=f"Content sheet {sf.cell}", element_ids=[ing.id])
+    if art.raster:  # on images, "not found" may just mean "not read": absence-based failures go to a person
+        absence = {"Organic certifier statement", "Manufacturer address", "Net quantity on principal display panel",
+                   "Serving size unit", "Allergen declaration", "Net quantity in metric and US units"}
+        for f in F:
+            if f.status == "fail" and f.check in absence:
+                f.status = "review"
+                f.evidence = (f.evidence + " · " if f.evidence else "") + "image read by OCR; confirm on the artwork"
     return F

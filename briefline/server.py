@@ -159,8 +159,11 @@ def create(request: Request, email: str = Form(""), artwork: UploadFile | None =
     art_path, sheet_path = d / "v1.pdf", d / "sheet.xlsx"
     info = {"kind": "pdf", "note": "", "sample": False}
     try:
-        bench = sample_product if sample_product and (BENCH / f"{sample_product}.pdf").exists() and \
-            sample_product.replace("-", "").isalnum() else ""
+        bench = ""
+        if sample_product:
+            if not (sample_product.replace("-", "").isalnum() and (BENCH / f"{sample_product}.pdf").exists()):
+                raise UploadError("Unknown sample product.")
+            bench = sample_product
         if bench:
             info.update(to_pdf((BENCH / f"{bench}.pdf").read_bytes(), f"{bench}.pdf", art_path))
             shutil.copy(BENCH / f"{bench}.xlsx", sheet_path)

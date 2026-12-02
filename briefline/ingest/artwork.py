@@ -442,7 +442,13 @@ def _ocr_lines(page: pymupdf.Page, dpi: int = 300) -> list[_Block]:
     k = 72.0 / dpi
     with tempfile.TemporaryDirectory() as tmp:
         png = f"{tmp}/p.png"
-        page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).save(png)
+        pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
+        try:  # light clean-up for photos: stretch contrast and sharpen before recognition
+            from PIL import Image, ImageFilter, ImageOps
+            im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            ImageOps.autocontrast(im, cutoff=1).filter(ImageFilter.SHARPEN).save(png)
+        except Exception:
+            pix.save(png)
         out = subprocess.run([exe, png, "-", "--psm", "11", "-l", "eng", "tsv"], capture_output=True, text=True, timeout=120)
     words = []
     for r in csv.DictReader(io.StringIO(out.stdout), delimiter="\t", quoting=csv.QUOTE_NONE):

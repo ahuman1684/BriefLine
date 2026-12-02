@@ -1,31 +1,17 @@
 [
  {
-  "record_id": "AF-0012",
-  "product_name": "Roasted Vegetable Pasta 012",
-  "category": "Frozen & Ready-to-Eat",
-  "status": "FAIL",
-  "injected_issue_types": "ALLERGEN_STATEMENT_MISSING;NUTRITION_VALUE_MISMATCH"
+  "record_id": "AF-0001",
+  "product_name": "Creamy Sesame Dressing 001",
+  "category": "Sauces & Condiments",
+  "status": "PASS",
+  "injected_issue_types": ""
  },
  {
-  "record_id": "AF-0011",
-  "product_name": "Dark Chocolate Bar 011",
-  "category": "Other Packaged Foods",
-  "status": "FAIL",
-  "injected_issue_types": "BARCODE_MISMATCH;CLAIM_MISSING;INGREDIENT_MISSING"
- },
- {
-  "record_id": "AF-0005",
-  "product_name": "Vegetable Dumplings 005",
-  "category": "Frozen & Ready-to-Eat",
-  "status": "FAIL",
-  "injected_issue_types": "CLAIM_ADDED;STORAGE_INSTRUCTION_MISSING"
- },
- {
-  "record_id": "AF-0025",
-  "product_name": "Sea Salt Crackers 025",
-  "category": "Snacks & Biscuits",
-  "status": "FAIL",
-  "injected_issue_types": "CLAIM_MISSING"
+  "record_id": "AF-0003",
+  "product_name": "Classic Tomato Ketchup 003",
+  "category": "Sauces & Condiments",
+  "status": "REVIEW",
+  "injected_issue_types": "OCR_AMBIGUITY"
  },
  {
   "record_id": "AF-0002",
@@ -42,18 +28,11 @@
   "injected_issue_types": "NET_QUANTITY_MISMATCH;SERVING_SIZE_MISMATCH"
  },
  {
-  "record_id": "AF-0013",
-  "product_name": "Sharp Cheddar Cheese 013",
-  "category": "Dairy",
+  "record_id": "AF-0005",
+  "product_name": "Vegetable Dumplings 005",
+  "category": "Frozen & Ready-to-Eat",
   "status": "FAIL",
-  "injected_issue_types": "NUTRIENT_MISSING;CLAIM_MISSING;ALLERGEN_STATEMENT_MISSING"
- },
- {
-  "record_id": "AF-0034",
-  "product_name": "Cinnamon Seed Cereal 034",
-  "category": "Cereals & Granola",
-  "status": "FAIL",
-  "injected_issue_types": "NUTRITION_VALUE_MISMATCH"
+  "injected_issue_types": "CLAIM_ADDED;STORAGE_INSTRUCTION_MISSING"
  },
  {
   "record_id": "AF-0007",
@@ -63,10 +42,31 @@
   "injected_issue_types": "PRODUCT_NAME_MISMATCH"
  },
  {
+  "record_id": "AF-0008",
+  "product_name": "Apple Cinnamon Fruit Spread 008",
+  "category": "Other Packaged Foods",
+  "status": "FAIL",
+  "injected_issue_types": "STORAGE_INSTRUCTION_MISSING"
+ },
+ {
   "record_id": "AF-0010",
   "product_name": "Creamy Sesame Dressing 010",
   "category": "Sauces & Condiments",
   "status": "FAIL",
   "injected_issue_types": "SERVING_SIZE_MISMATCH;NUTRIENT_MISSING;CLAIM_MISSING"
+ },
+ {
+  "record_id": "AF-0011",
+  "product_name": "Dark Chocolate Bar 011",
+  "category": "Other Packaged Foods",
+  "status": "FAIL",
+  "injected_issue_types": "BARCODE_MISMATCH;CLAIM_MISSING;INGREDIENT_MISSING"
+ },
+ {
+  "record_id": "AF-0012",
+  "product_name": "Roasted Vegetable Pasta 012",
+  "category": "Frozen & Ready-to-Eat",
+  "status": "FAIL",
+  "injected_issue_types": "ALLERGEN_STATEMENT_MISSING;NUTRITION_VALUE_MISMATCH"
  }
 ]
