@@ -77,7 +77,7 @@ td { border-bottom: 0.5pt solid #dcd9e6; padding: 3pt; vertical-align: top; font
 .new { color: #1a5f3a; font-weight: bold; }
 .cur { color: #8a1c1c; }
 .chip { color: #5b3991; font-weight: bold; }
-.g { color: #44415a; font-size: 7pt; }
+.g { color: #44415a; font-size: 7pt; font-weight: normal; margin-top: 3pt; }
 """
 
 
