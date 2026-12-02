@@ -1,0 +1,5 @@
+{"data": {"marks": [
+  {"name": "Certified Vegan (vegan.org)", "x0": 543.3, "y0": 174.4, "x1": 582.2, "y1": 214.4, "confidence": "high"},
+  {"name": "USDA Organic", "x0": 150.0, "y0": 411.1, "x1": 188.9, "y1": 447.2, "confidence": "high"},
+  {"name": "Recyclable paperboard mark", "x0": 638.9, "y0": 234.4, "x1": 665.6, "y1": 261.1, "confidence": "high"}
+]}}

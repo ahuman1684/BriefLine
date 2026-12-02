@@ -1,0 +1,38 @@
+{"data": {
+  "impacts": [
+    {"element_id": "E08", "element": "Ingredient list: oat flakes percentage",
+     "current": "Organic Wholegrain Oat Flakes (79%)",
+     "new": "Re-confirm 79% against the new recipe before print",
+     "reason": "Declared percentages are by weight of the whole recipe. Changing the oil and swapping 1% honey for date syrup changes the mass balance, so the 79% figure may no longer be accurate.",
+     "confidence": "medium",
+     "question": "Has R&D confirmed the oat flakes are still 79% of the new recipe?"},
+    {"element_id": "E16", "element": "Storage and shelf-life wording",
+     "current": "Store in a cool, dry place. Once opened, keep packaging closed and eat within a month or by date shown, for best before, see base of pack.",
+     "new": "Keep, unless QA changes the shelf life for the date-syrup recipe",
+     "reason": "Honey lowers water activity and helps preserve granola clusters; date syrup behaves differently. The 'eat within a month' guidance depends on shelf-life testing of the new recipe.",
+     "confidence": "low",
+     "question": "Has QA confirmed the shelf life and storage wording for the date-syrup recipe?"},
+    {"element_id": "E12", "element": "Claim statement wording",
+     "current": "All our products are certified organic, GMO free, suitable for vegetarians (vegan), with no artificial additives.",
+     "new": "Consider “suitable for vegans” once the vegan certification covers the new recipe",
+     "reason": "“Suitable for vegetarians (vegan)” mixes two claims. With honey gone the product can carry a single, clearer vegan claim that matches the Certified Vegan mark.",
+     "confidence": "medium",
+     "question": ""},
+    {"element_id": "sheet:E18", "element": "Content sheet: Notes (claims list)",
+     "current": "Organic certified (USDA Organic), Certified Vegan (vegan.org), GMO free, No Added Sugar, Oven Baked",
+     "new": "Remove “No Added Sugar” to match the badge decision",
+     "reason": "The product record still lists No Added Sugar, which is not allowed with date syrup.",
+     "confidence": "high",
+     "question": ""},
+    {"element_id": "sheet:B29", "element": "Content sheet: Front/Back Panel Claims & Certifications",
+     "current": "USDA Organic; Certified Vegan (vegan.org); No Added Sugar; Oven Baked; GMO Free; How2Recycle / recyclable paperboard mark",
+     "new": "Remove “No Added Sugar”",
+     "reason": "Keep the certified claims list in step with the artwork.",
+     "confidence": "high",
+     "question": ""}
+  ],
+  "notes": [
+    "Per-serving nutrition values must be re-analysed for the new recipe; they do not scale with pack size.",
+    "Ingredient order may move once the date syrup percentage is known."
+  ]
+}}
