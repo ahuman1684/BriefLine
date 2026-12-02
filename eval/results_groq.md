@@ -8,8 +8,8 @@ Rows recall 28/28 (100%) · questions recall 12/12 (100%) · must-not violations
 |---|---|---|---|---|---|---|---|---|
 | 01_sample_official | 14/14 | 7/7 | 0 | 22 | 4 / 4 / 0 | 0 | $0.0000 | 7.5s |
 | 02_wrong_old_weight | 5/5 | 2/2 | 0 | 16 | 0 / 4 / 0 | 0 | $0.0000 | 7.0s |
-| 03_new_allergen | 4/4 | 2/2 | 0 | 11 | 1 / 0 / 0 | 0 | $0.0000 | 6.9s |
-| 04_claim_conflict | 5/5 | 1/1 | 0 | 11 | 1 / 1 / 0 | 0 | $0.0000 | 6.9s |
+| 03_new_allergen | 4/4 | 2/2 | 0 | 11 | 1 / 0 / 0 | 0 | $0.0000 | 7.1s |
+| 04_claim_conflict | 5/5 | 1/1 | 0 | 11 | 1 / 1 / 0 | 0 | $0.0000 | 6.8s |
 
 - **01_sample_official**: missed nothing; violations none
 - **02_wrong_old_weight**: missed nothing; violations none

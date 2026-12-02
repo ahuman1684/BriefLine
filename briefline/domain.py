@@ -40,7 +40,8 @@ STOP = {"and", "or", "in", "of", "the", "varying", "proportions", "with", "a", "
 # ----------------------------------------------------------------------------------- quantity
 
 def parse_grams(text: str) -> float | None:
-    m = re.search(r"(\d+(?:[.,]\d+)?)\s?(kg|g|oz|lb)\b", text, re.I)
+    metric = re.search(r"(\d+(?:[.,]\d+)?)\s?(kg|g)\b", text, re.I)  # the metric figure is the declared one
+    m = metric or re.search(r"(\d+(?:[.,]\d+)?)\s?(kg|g|oz|lb)\b", text, re.I)
     if not m:
         return None
     v = float(m.group(1).replace(",", "."))

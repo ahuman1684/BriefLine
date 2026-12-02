@@ -531,7 +531,42 @@ def _ink_colours(page: pymupdf.Page, blocks: list[_Block]):
         b.color = b.lines[0].color
 
 
-def read_artwork(path: str, ocr: str = "auto") -> Artwork:
+def _merge_photo_lines(blocks: list[_Block]) -> list[_Block]:
+    """Photo text lines that belong together (a two-line flavour name) have slightly different measured sizes
+    and colours; join lines stacked directly under each other with similar size, colour and alignment."""
+    blocks = sorted(blocks, key=lambda b: (b.bbox[1], b.bbox[0]))
+    out: list[_Block] = []
+    for b in blocks:
+        tgt = None
+        for m in out:
+            last = m.lines[-1]
+            gap = b.bbox[1] - last.bbox[3]
+            ca, cb = _center(last.bbox), _center(b.bbox)
+            colour = sum(abs(((last.color >> k) & 255) - ((b.color >> k) & 255)) for k in (16, 8, 0))
+            if (-0.3 * m.size <= gap < 0.8 * max(m.size, b.size) and abs(m.size - b.size) < 0.3 * max(m.size, b.size)
+                    and abs(ca[0] - cb[0]) < 0.35 * max(last.bbox[2] - last.bbox[0], b.bbox[2] - b.bbox[0])):  # photo colours are too noisy to use
+                tgt = m
+                break
+        if tgt:
+            tgt.lines.extend(b.lines)
+        else:
+            out.append(b)
+    return out
+
+
+def _vision_blocks(lines: list[dict]) -> list[_Block]:
+    blocks = []
+    for ln in lines:
+        x0, y0, x1, y1 = ln["bbox"]
+        h = y1 - y0
+        size = round(max(3.0, h * 0.9), 2)
+        line = Line(text=ln["text"], bbox=(x0, y0, x1, y1), origin_y=y1 - 0.18 * h, font="OCR", size=size, color=0,
+                    spans=[(ln["text"], "OCR")])
+        blocks.append(_Block(lines=[line], font="OCR", size=size, color=0))
+    return blocks
+
+
+def read_artwork(path: str, ocr: str = "auto", vision_lines: list[dict] | None = None) -> Artwork:
     """ocr: "auto" (OCR image-only pages), "force" (OCR the rendered page, used to verify raster edits)."""
     doc = pymupdf.open(path)
     page = doc[0]
@@ -541,7 +576,12 @@ def read_artwork(path: str, ocr: str = "auto") -> Artwork:
     kw = doc.metadata.get("keywords") or ""
     if kw.startswith("briefline-impose:"):
         panels = _imposed_panels(page, kw)
-    if raster:
+    if raster and vision_lines:
+        blocks = _vision_blocks(vision_lines)  # vision model read the photo (see ingest/vision_ocr.py)
+        _ink_colours(page, blocks)
+        blocks = _merge_badges(blocks)
+        blocks = _merge_badges(blocks)
+    elif raster:
         blocks = _ocr_lines(page)
         _ink_colours(page, blocks)
         blocks = _merge_badges(blocks)

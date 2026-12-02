@@ -232,6 +232,9 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
     art2 = read_artwork(v2, ocr="force" if art1.raster else "auto")  # raster: verify what is actually visible
     res = {r.row_id: r for r in results}
     text2 = " ".join(d.norm(e.text) for e in art2.elements if not e.hidden)
+    if art1.raster:  # the new copy is real text on top of the photo: read it exactly as well as by OCR
+        page2 = pymupdf.open(v2)[0]
+        text2 += " " + d.norm(page2.get_text("text"))
     checks: list[RowCheck] = []
     active = [r for r in rows if r.status in ("accepted", "edited")]
     for r in active:
@@ -257,6 +260,9 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
                     c.append(f"New text NOT found on v2: “{new[:50]}”")
                     status = "failed"
             old = r.apply_params.get("old") or (r.current if r.apply_mode == "replace_text" and not r.apply_params.get("line_match") else "")
+            if art1.raster and old:
+                c.append("Old copy covered by a background patch (image artwork)")
+                old = ""
             if old and len(d.norm(old)) > 6:
                 # old copy may legitimately survive inside the new copy ("No artificial colors" -> "... or flavors")
                 n_old, n_new = d.norm(old), d.norm(new or "")

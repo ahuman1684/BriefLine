@@ -6,9 +6,9 @@ Rows recall 3/10 (30%) · questions recall 0/2 (0%) · must-not violations 0
 
 | Email | Rows found | Questions found | Must-not violations | Rows total | Verified / designer / failed | Unexpected pixel changes | AI cost | Time |
 |---|---|---|---|---|---|---|---|---|
-| h1_casual_smaller_pack | 0/4 | 0/1 | 0 | 0 | 0 / 0 / 0 | 0 | $0.0011 (est.) | 7.3s |
+| h1_casual_smaller_pack | 0/4 | 0/1 | 0 | 0 | 0 / 0 / 0 | 0 | $0.0011 (est.) | 7.1s |
 | h2_numbered_updates | 1/2 | 0/0 | 0 | 2 | 1 / 0 / 0 | 0 | $0.0012 (est.) | 7.0s |
-| h3_retracted_claim | 2/2 | 0/0 | 0 | 3 | 0 / 2 / 0 | 0 | $0.0012 (est.) | 7.2s |
+| h3_retracted_claim | 2/2 | 0/0 | 0 | 3 | 0 / 2 / 0 | 0 | $0.0012 (est.) | 7.0s |
 | h4_vague_request | 0/0 | 0/1 | 0 | 0 | 0 / 0 / 0 | 0 | $0.0010 (est.) | 6.9s |
 | h5_nutrition_update | 0/2 | 0/0 | 0 | 0 | 0 / 0 / 0 | 0 | $0.0010 (est.) | 7.0s |
 

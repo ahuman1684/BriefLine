@@ -33,6 +33,16 @@ class Session:
     # ------------------------------------------------------------------ steps
     def load(self, use_vision: bool = True):
         self.art = read_artwork(self.artwork_path)
+        if self.art.raster and use_vision:
+            from .ingest.vision_ocr import can_read_images, read_lines
+            if can_read_images(self.client):
+                import pymupdf
+                page = pymupdf.open(self.artwork_path)[0]
+                lines = read_lines(page.get_pixmap(dpi=150).tobytes("png"), page.rect.width, page.rect.height, self.client)
+                if len(lines) >= 3:
+                    self.art = read_artwork(self.artwork_path, vision_lines=lines)
+                    self.reader = "vision"
+        self.reader = getattr(self, "reader", "ocr" if self.art.raster else "vector")
         self.sheet = read_sheet(self.sheet_path) if self.sheet_path else None
         if use_vision and self.client.provider != "groq":  # Groq's free tier has no image models
             png = render_png(self.artwork_path, dpi=VISION_DPI)

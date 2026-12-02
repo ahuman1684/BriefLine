@@ -59,6 +59,33 @@ class Builder:
         return next((p for p in self.art.panels if "principal" in p.name.lower()), None)
 
     def find_text(self, text: str, kinds: tuple[str, ...] = ()) -> tuple[Element | None, float]:
+        el, sc = self._find_single(text, kinds)
+        if sc >= 0.9 or not text:
+            return el, sc
+        # the quoted copy may run over two stacked lines that were read as separate elements (common on photos)
+        best_pair, best_sc = None, sc
+        vis = [e for e in self.art.elements if not e.hidden and e.kind not in ("logo", "barcode")]
+        for a in vis:
+            for b in vis:
+                if a is b or a.panel != b.panel:
+                    continue
+                gap = b.bbox[1] - a.bbox[3]
+                over = min(a.bbox[2], b.bbox[2]) - max(a.bbox[0], b.bbox[0])
+                if -2 <= gap <= max(a.size, b.size) * 1.2 and over > 0:
+                    s2 = d.similarity(text, a.text + " " + b.text)
+                    if s2 > best_sc + 0.1:
+                        best_pair, best_sc = (a, b), s2
+        if best_pair and best_sc >= 0.8:
+            a, b = best_pair
+            a.lines = list(a.lines) + list(b.lines)
+            a.text = a.text + " " + b.text
+            a.bbox = (min(a.bbox[0], b.bbox[0]), min(a.bbox[1], b.bbox[1]), max(a.bbox[2], b.bbox[2]), max(a.bbox[3], b.bbox[3]))
+            a.align = "center" if abs((a.lines[0].bbox[0] + a.lines[0].bbox[2]) - (a.lines[-1].bbox[0] + a.lines[-1].bbox[2])) < 6 else a.align
+            self.art.elements.remove(b)
+            return a, best_sc
+        return el, sc
+
+    def _find_single(self, text: str, kinds: tuple[str, ...] = ()) -> tuple[Element | None, float]:
         best, score = None, 0.0
         for e in self.art.elements:
             if e.hidden or (kinds and e.kind not in kinds):
@@ -109,7 +136,8 @@ class Builder:
                      evidence=f"Email: “{c.quote}” · Artwork: {shown} at {nets[0].location}")
         for e in nets:
             q = re.search(r"\d+(?:[.,]\d+)?\s?(?:kg|g|oz|lb)\b", e.text, re.I)
-            labelled = q and len(e.text.strip()) > len(q.group(0)) + 3
+            # a labelled field ("Net quantity: 200 g") keeps its label; a full statement ("NET WT 7 OZ (198g)") is replaced whole
+            labelled = q and re.search(r"[A-Za-z][A-Za-z ]{2,}:\s*$", e.text[:q.start()]) is not None
             if labelled:  # a labelled field ("Net quantity: 200 g"): change only the value, keep the label
                 newval = f"{d._round1(new_g)} g ({d._round1(new_g / d.G_PER_OZ)} oz)"
                 self.row(element="Net weight", current=e.text, new=e.text[:q.start()] + newval + e.text[q.end():],
