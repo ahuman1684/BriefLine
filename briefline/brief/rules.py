@@ -251,7 +251,11 @@ class Builder:
         if any(x.type == "barcode" for x in self.changes) or not self.once("GTIN"):
             return
         bc = self.art.of_kind("barcode")
-        r = self.row(element="Barcode (GTIN)", current="Current barcode", new="New GTIN needed",
+        digits = [e for e in self.art.elements if not e.hidden and len(re.sub(r"\D", "", e.text)) in (8, 12, 13, 14)
+                  and len(re.sub(r"\D", "", e.text)) >= 0.75 * len(re.sub(r"\s", "", e.text))]  # human-readable number
+        bc = bc + digits
+        r = self.row(element="Barcode (GTIN)", current="Current barcode" + (f" {digits[0].text}" if digits else ""),
+                     new="New GTIN needed: bars and the printed number",
                      location=bc[0].location if bc else "Not found", reason=f"{why} (GS1 GTIN Management Standard). "
                      "The email does not mention the barcode.", source_kind="rule",
                      source_ref="GS1 GTIN Management Standard", origin="knock_on", rule_id="GTIN-NETQ", change_id=c.id,
@@ -382,13 +386,34 @@ class Builder:
                 if not m:
                     continue
                 newtxt = f"{d._round1(new_v)}{m.group(1)}{m.group(2)}"
-                self.row(element=KIND_LABEL.get(e.kind, "Text"), current=e.text, new=e.text[:m.start()] + newtxt + e.text[m.end():],
-                         location=e.location, reason="The pack size is also stated here; it changes with the net contents.",
-                         source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[e.id], rule_id="NETQ-ALSO",
-                         apply_mode="replace_in_paragraph", apply_params={"old": m.group(0), "new": newtxt})
-                if kind == "count" and re.search(r"[x×]\s*\d+", e.text):
-                    self.ask(f"blister:{c.id}", "missing", f"“{e.text[:70]}” gives a pack layout. What is the layout for {new_v}?",
-                             ["Layout to follow from packaging engineering", "Type it (e.g. 9 × 10)"], evidence=e.location)
+                full = e.text[:m.start()] + newtxt + e.text[m.end():]
+                reason = "The pack size is also stated here; it changes with the net contents."
+                lay = re.search(r"(\d+)(\s+[^\d×x]*?\s*[x×]\s*)(\d+)", e.text[m.end():]) if kind == "count" else None
+                conf, q = "high", None
+                if lay and int(lay.group(1)) * int(lay.group(3)) == old_v:  # "(3 blister strips × 10 tablets)" must still add up
+                    per = int(lay.group(3))
+                    a = self.ans(f"blister:{c.id}")
+                    typed = re.match(r"\s*(\d+)\s*[x×]\s*(\d+)", a or "")
+                    n_strips = int(typed.group(1)) if typed else (new_v // per if new_v % per == 0 else None)
+                    per = int(typed.group(2)) if typed else per
+                    if n_strips:
+                        off = m.end() - m.start() - len(newtxt)
+                        st, en = lay.start(1) + m.end() - off, lay.end(3) + m.end() - off
+                        full = full[:st] + f"{n_strips}{lay.group(2)}{per}" + full[en:]
+                        reason += f" The layout must add up: {n_strips} × {per} = {n_strips * per}."
+                    conf = "medium"
+                    q = self.ask(f"blister:{c.id}", "confirm" if n_strips else "missing",
+                                 f"“{e.text[:70]}” gives a pack layout. Is {n_strips} × {per} right for {new_v}?" if n_strips
+                                 else f"“{e.text[:70]}” gives a pack layout. What is the layout for {new_v}?",
+                                 ["Yes" if n_strips else "Layout to follow from packaging engineering", "Type it (e.g. 9 × 10)"],
+                                 evidence=e.location)
+                old_seg = e.text[m.start():(m.end() + lay.end(3)) if lay and conf == "medium" else m.end()]
+                new_seg = full[m.start():m.start() + len(old_seg) + (len(full) - len(e.text))]
+                r = self.row(element=KIND_LABEL.get(e.kind, "Text"), current=e.text, new=full, location=e.location, reason=reason,
+                             source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[e.id], rule_id="NETQ-ALSO",
+                             apply_mode="replace_in_paragraph", apply_params={"old": old_seg, "new": new_seg}, confidence=conf)
+                if q:
+                    q.affects.append(r.id)
         self.gtin_knockon(c, "Any change to declared net content needs a new GTIN")
         if self.cat == "pharma":
             self.ndc_knockon(c, "package size")
@@ -612,11 +637,22 @@ class Builder:
     def copy_change(self, c: RequestedChange):
         el, score = self.find_text(c.old_text) if c.old_text else (None, 0)
         if c.type == "copy_add" or not c.old_text:
+            said = f"{c.quote} {c.details}".lower()
+            named = next((p.name for p in self.art.panels if p.row == "main" and
+                          re.search(r"\b" + re.escape(p.name.split(" (")[0].lower().replace(" panel", "")) + r"\b(\s+panel)?", said)
+                          and p.name.split(" (")[0].lower().replace(" panel", "") not in ("glue flap",)), None)
+            if not named and re.search(r"\bfront\b", said):
+                named = next((p.name for p in self.art.panels if "principal" in p.name.lower()), None)
             r = self.row(element="New copy", current="(not present)", new=c.new_text,
-                         location=self.ans(f"where:{c.id}") or "To be confirmed", reason="New copy requested.",
+                         location=self.ans(f"where:{c.id}") or (f"{named} (as the email says; exact position to confirm)" if named
+                                                                 else "To be confirmed"),
+                         reason="New copy requested." + (" The adverse-event contact is required on cosmetics (MoCRA, FD&C Act 604)."
+                                                         if self.cat == "cosmetics" and re.search(r"\d{3}[\s.-]\d{4}|www|\.com|@", c.new_text)
+                                                         else ""),
                          source_kind="email", source_ref=c.quote, change_id=c.id, apply_mode="note_only", confidence="medium")
-            self.ask(f"where:{c.id}", "missing", f"Where should “{c.new_text}” go?",
-                     [p.name for p in self.art.panels if p.row == "main"][:4], affects=[r.id])
+            if not named:
+                self.ask(f"where:{c.id}", "missing", f"Where should “{c.new_text}” go?",
+                         [p.name for p in self.art.panels if p.row == "main"][:4], affects=[r.id])
             return
         if (not el or score < 0.6) and c.new_text:
             # the sender paraphrased the old text; the new copy names its statement ("Contains: ...", "Store ...")
@@ -633,6 +669,25 @@ class Builder:
                 self.ask(f"copy_target:{c.id}", "confirm", f"Replace the whole {KIND_LABEL.get(target.kind, 'statement').lower()} "
                          f"with “{c.new_text}”?", ["Yes, replace the whole statement", "No, only part of it (I'll edit the row)"],
                          evidence=f"{target.location}: “{target.text[:90]}”", affects=[r.id])
+                return
+        if (not el or score < 0.6) and c.new_text:
+            # the sender names the field but not its old value ("the size line should read US 10 UK 9 ...")
+            fm = re.search(r"\b(size|style|colou?r(?:way)?|sku|model)\b", f"{c.quote} {c.old_text}", re.I)
+            lab = fm.group(1).lower().replace("color", "colour").replace("colourway", "colour") if fm else ""
+            target = next((e for e in self.art.of_kind("spec_field")
+                           if lab and re.match(lab.replace("colour", "colou?r(?:way)?"), e.text, re.I)), None)
+            if target:
+                mm = re.match(r"^([^:]+:\s*)(.*)$", target.text)
+                new_val = re.sub(r"^[^:]+:\s*", "", c.new_text) if re.match(rf"^{lab}", c.new_text, re.I) else c.new_text
+                r = self.row(element=KIND_LABEL["spec_field"], current=target.text, new=mm.group(1) + new_val,
+                             location=target.location, reason=f"The email names the {lab} field; the printed value is replaced. "
+                             "Please confirm.", source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[target.id],
+                             apply_mode="replace_in_paragraph", apply_params={"old": mm.group(2), "new": new_val}, confidence="medium")
+                more = self.also_elsewhere(c, target, mm.group(2), new_val, lab)
+                self.ask(f"copy_target:{c.id}", "confirm", f"Replace “{mm.group(2)}” with “{new_val}”?",
+                         ["Yes", "No, I'll edit the row"], evidence=f"{target.location}: “{target.text}”",
+                         affects=[r.id] + [x.id for x in more])
+                self.gtin_knockon(c, "Each colour, size and style variant has its own GTIN")
                 return
         if not el or score < 0.6:
             self.ask(f"copy_notfound:{c.id}", "conflict",

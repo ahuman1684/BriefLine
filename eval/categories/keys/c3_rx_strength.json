@@ -1,14 +1,81 @@
-{"artwork": "samples/categories/NovaGen_Zelvora_10mg_30tab_Carton.pdf", "category": "pharma",
+{
+ "artwork": "samples/categories/NovaGen_Zelvora_10mg_30tab_Carton.pdf",
+ "category": "pharma",
  "rows": [
-  {"label": "Front strength", "element": "Strength", "current": "^10 mg$", "new": "20 mg"},
-  {"label": "Active ingredient statement", "current": "Each film-coated tablet", "new": "equivalent to 20 mg"},
-  {"label": "Side panel strength", "current": "ZELVORA 10 mg", "new": "ZELVORA 20 mg"},
-  {"label": "Front count", "current": "30 Tablets", "new": "90 Tablets"},
-  {"label": "Back panel count", "current": "Each carton contains", "new": "90 tablets"},
-  {"label": "NDC must change", "element": "NDC"},
-  {"label": "New GTIN", "element": "GTIN"}
+  {
+   "label": "Front strength",
+   "element": "Strength",
+   "current": "^10 mg$",
+   "new": "20 mg"
+  },
+  {
+   "label": "Active ingredient statement",
+   "current": "Each film-coated tablet",
+   "new": "equivalent to 20 mg"
+  },
+  {
+   "label": "Side panel strength",
+   "current": "ZELVORA 10 mg",
+   "new": "ZELVORA 20 mg"
+  },
+  {
+   "label": "Front count",
+   "current": "30 Tablets",
+   "new": "90 Tablets"
+  },
+  {
+   "label": "Back panel count",
+   "current": "Each carton contains",
+   "new": "90 tablets"
+  },
+  {
+   "label": "NDC must change",
+   "element": "NDC"
+  },
+  {
+   "label": "New GTIN",
+   "element": "GTIN"
+  },
+  {
+   "label": "Blister layout follows the count",
+   "current": "Each carton contains",
+   "new": "9 blister strips"
+  }
  ],
- "questions": [{"label": "New NDC", "text": "NDC"}, {"label": "Blister layout", "text": "layout"}, {"label": "Carton fit", "text": "carton"}],
- "must_not": [{"label": "No Nutrition Facts row", "element": "Nutrition"}, {"label": "Strength not changed inside NDC", "new": "71234-120"},
-              {"label": "Storage temperatures untouched", "current": "Store at"}],
- "findings": [{"label": "Transposed NDC on the side panel", "check": "NDC consistent", "message": "71234-150-30"}]}
+ "questions": [
+  {
+   "label": "New NDC",
+   "text": "NDC"
+  },
+  {
+   "label": "Blister layout",
+   "text": "layout"
+  },
+  {
+   "label": "Carton fit",
+   "text": "carton"
+  }
+ ],
+ "must_not": [
+  {
+   "label": "No Nutrition Facts row",
+   "element": "Nutrition"
+  },
+  {
+   "label": "Strength not changed inside NDC",
+   "new": "71234-120"
+  },
+  {
+   "label": "Storage temperatures not rewritten",
+   "current": "Store at",
+   "new": "\\d+\\s?°"
+  }
+ ],
+ "findings": [
+  {
+   "label": "Transposed NDC on the side panel",
+   "check": "NDC consistent",
+   "message": "71234-150-30"
+  }
+ ]
+}

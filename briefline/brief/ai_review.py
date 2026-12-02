@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from .. import categories as cats
 from .. import domain as d
@@ -41,10 +42,20 @@ def ai_impacts(changes: list[RequestedChange], art: Artwork, sheet: ContentSheet
     ids = {e.id for e in art.elements}
     cells = {f.cell for f in (sheet.fields if sheet else [])}
     covered = {(eid, r.element.lower()) for r in rule_rows for eid in r.element_ids}
+    codes = re.compile(r"\b(gtin|upc|ean|barcode|ndc)\b", re.I)
     for it in res.data.get("impacts", []):
         eid = str(it.get("element_id", ""))
         ok = eid in ids or (eid.startswith("sheet:") and eid[6:] in cells)
         dup = any(eid == c_eid and d.similarity(it.get("element", ""), c_el) > 0.8 for c_eid, c_el in covered)
+        about = f"{it.get('element', '')} {it.get('new', '')} {it.get('reason', '')}"
+        for r in rule_rows:
+            if eid not in r.element_ids:
+                continue
+            new_ai = d.norm(it.get("new", ""))
+            if new_ai and len(new_ai) > 2 and new_ai in d.norm(r.new):
+                dup = True  # the rules already write this value into this element
+            if codes.search(about) and codes.search(f"{r.element} {r.new}"):
+                dup = True  # same code (GTIN / NDC) already flagged on this element
         if eid.startswith("sheet:"):  # content-sheet cells the rules already update
             dup = dup or any(str(r.apply_params.get("ref", "")).endswith("!" + eid[6:]) for r in rule_rows)
         if not ok or dup:

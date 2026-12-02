@@ -252,7 +252,13 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
             checks.append(RowCheck(row_id=r.id, status="failed", checks=[ar.note]))
             continue
         if r.apply_mode in ("replace_text", "replace_in_paragraph"):
-            new = r.apply_params.get("new_line") or r.apply_params.get("new") or r.new
+            new = r.apply_params.get("new_line") or (r.apply_params["new"] if "new" in r.apply_params else r.new)
+            removal = r.apply_params.get("old") and not new and r.apply_mode == "replace_in_paragraph"
+            if removal:
+                gone = not re.search(rf"(?<![a-z0-9]){re.escape(d.norm(r.apply_params['old']))}(?![a-z0-9])", text2)
+                c.append(f"Removed from v2: “{r.apply_params['old'][:50]}”" if gone else
+                         f"Still on v2: “{r.apply_params['old'][:50]}”")
+                status = status if gone else "failed"
             if new:
                 if d.norm(new) in text2 or d.similarity(new, text2[:0]) > 0.9 or all(
                         w in text2 for w in d.norm(new).split()):
@@ -264,7 +270,7 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
             if art1.raster and old:
                 c.append("Old copy covered by a background patch (image artwork)")
                 old = ""
-            if old and len(d.norm(old)) > 6:
+            if old and len(d.norm(old)) > 6 and not removal:
                 # old copy may legitimately survive inside the new copy ("No artificial colors" -> "... or flavors")
                 n_old, n_new = d.norm(old), d.norm(new or "")
                 if text2.count(n_old) > n_new.count(n_old) * max(1, text2.count(n_new)):

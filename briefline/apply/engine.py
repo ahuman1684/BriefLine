@@ -356,8 +356,8 @@ class Applier:
     @staticmethod
     def _line_of(el: Element, r: BriefRow):
         old = r.apply_params.get("old", "")
-        if not old:
-            return None
+        if not old or not r.apply_params.get("new", ""):
+            return None  # removals re-set the paragraph so list commas and the closing full stop stay right
         hits = [ln for ln in el.lines if old in ln.text]
         return hits[0] if len(hits) == 1 else None
 
@@ -497,6 +497,8 @@ class Applier:
                     text = text.replace(old, new, 1)
                 else:
                     text = re.sub(r",?\s*" + re.escape(old), "", text, count=1)
+                    if old.rstrip().endswith(".") and not text.rstrip().endswith("."):
+                        text = text.rstrip() + "."  # the last item of a list carried the full stop
             elif r.apply_params.get("insert_after"):
                 anchor = r.apply_params["insert_after"].replace("After ", "")
                 text = text.replace(anchor, f"{anchor}, {new}", 1) if anchor in text else text.rstrip(".") + f", {new}."
