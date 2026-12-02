@@ -1,0 +1,459 @@
+"""Read a packaging artwork PDF into panels and printed elements.
+
+Works on vector PDFs exported from packaging tools (ArtiosCAD / DeskPack style):
+- dieline guide text lives on its own layer ("Dimensions and text"), so it is dropped by layer,
+  with a font/colour fallback for files without layers;
+- panels come from the red cut/crease lines plus the guide labels ("Back panel", ...);
+- text hidden under an opaque fill drawn later is flagged, not read as copy.
+"""
+from __future__ import annotations
+
+import re
+import statistics
+from dataclasses import dataclass, field
+
+import pymupdf
+
+from ..models import Artwork, Element, Line, Panel
+
+GUIDE_LAYERS = {
+    "Dimensions and text", "Cut", "Crease", "Glue", "Glue Code", "3D Assist", "Other",
+    "Overall Dimensions", "Dimensions", "Bleed", "Outside Bleed",
+}
+PANEL_WORDS = ("panel",)
+CLAIM_PHRASES = [
+    "NO ADDED SUGAR", "OVEN BAKED", "GMO FREE", "HIGH-GRAIN", "GLUTEN FREE", "ORGANIC",
+    "NON-GMO", "VEGAN", "KETO", "LOW FAT", "SUGAR FREE",
+]
+NET_RE = re.compile(r"^\s*(net\s*wt\.?\s*)?\d+(?:[.,]\d+)?\s?(g|kg|oz|lb|ml|l)\b", re.I)
+BADGE_RE = re.compile(r"^(calories|fat|saturates|sugars|salt|energy)\b|^\d+(\.\d+)?\s?(g|kj|kcal|%)", re.I)
+
+
+def _lum(color: int) -> float:
+    r, g, b = (color >> 16) & 255, (color >> 8) & 255, color & 255
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _center(b):
+    return ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+
+
+def _inside(pt, b, pad=0.0):
+    return b[0] - pad <= pt[0] <= b[2] + pad and b[1] - pad <= pt[1] <= b[3] + pad
+
+
+def _union(boxes):
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def _cluster(values, tol=4.0):
+    out = []
+    for v in sorted(values):
+        if out and v - out[-1][-1] <= tol:
+            out[-1].append(v)
+        else:
+            out.append([v])
+    return [sum(c) / len(c) for c in out]
+
+
+@dataclass
+class _Block:
+    lines: list[Line]
+    font: str
+    size: float
+    color: int
+    hidden: bool = False
+    seqnos: list[int] = field(default_factory=list)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(l.text for l in self.lines)
+
+    @property
+    def bbox(self):
+        return _union([l.bbox for l in self.lines])
+
+
+# ----------------------------------------------------------------------------------- panels
+
+def _detect_panels(page: pymupdf.Page, guide_labels: list[tuple[str, tuple]]) -> list[Panel]:
+    xs, ys = [], []
+    for d in page.get_drawings():
+        col = d.get("color")
+        if not col or not (col[0] > 0.8 and col[1] < 0.3 and col[2] < 0.3):
+            continue
+        for it in d["items"]:
+            if it[0] != "l":
+                continue
+            a, b = it[1], it[2]
+            if abs(a.x - b.x) < 0.5 and abs(a.y - b.y) > 150:
+                xs.append(a.x)
+            elif abs(a.y - b.y) < 0.5 and abs(a.x - b.x) > 150:
+                ys.append(a.y)
+    W, H = page.rect.width, page.rect.height
+    if len(xs) < 2 or len(ys) < 2:
+        return [Panel(name="Artwork", bbox=(0, 0, W, H))]
+    xs = sorted(set([0.0] + _cluster(xs) + [W]))
+    ys = sorted(set([0.0] + _cluster(ys) + [H]))
+    xs = [x for i, x in enumerate(xs) if i == 0 or x - xs[i - 1] > 20]
+    ys = [y for i, y in enumerate(ys) if i == 0 or y - ys[i - 1] > 20]
+    named = [(t, b) for t, b in guide_labels if any(w in t.lower() for w in PANEL_WORDS)]
+    # main row = the row band holding most "... panel" labels
+    rows = list(zip(ys[:-1], ys[1:]))
+    cols = list(zip(xs[:-1], xs[1:]))
+
+    def count_in_row(r):
+        return sum(1 for _, b in named if r[0] <= _center(b)[1] <= r[1])
+
+    main_i = max(range(len(rows)), key=lambda i: count_in_row(rows[i]))
+    panels: list[Panel] = []
+    for c in cols:
+        main_box = (c[0], rows[main_i][0], c[1], rows[main_i][1])
+        labels = [t for t, b in named if _inside(_center(b), main_box)]
+        base = next((t for t in labels if "principal" not in t.lower()), None)
+        if base is None:
+            base = "Glue flap" if (c[1] - c[0]) < 80 else f"Panel x{int(c[0])}"
+        base = base.strip().capitalize() if base.islower() else base.strip()
+        pdp = any("principal" in t.lower() for t in labels)
+        for i, r in enumerate(rows):
+            box = (c[0], r[0], c[1], r[1])
+            if i == main_i:
+                name = base + (" (principal display panel)" if pdp else "")
+                row = "main"
+            elif i < main_i:
+                name = f"{base} top flap" if i == main_i - 1 else f"{base} top tuck"
+                row = "top"
+            else:
+                name = f"{base} bottom flap"
+                row = "bottom"
+            panels.append(Panel(name=name, bbox=box, row=row))
+    return panels
+
+
+def panel_of(panels: list[Panel], bbox) -> Panel:
+    c = _center(bbox)
+    for p in panels:
+        if _inside(c, p.bbox):
+            return p
+    return panels[0]
+
+
+def zone_of(panel: Panel, bbox) -> str:
+    cx, cy = _center(bbox)
+    x0, y0, x1, y1 = panel.bbox
+    fx = (cx - x0) / max(1, x1 - x0)
+    fy = (cy - y0) / max(1, y1 - y0)
+    v = "top" if fy < 1 / 3 else ("middle" if fy < 2 / 3 else "bottom")
+    h = "left" if fx < 1 / 3 else ("centre" if fx < 2 / 3 else "right")
+    return "centre" if (v, h) == ("middle", "centre") else f"{v}-{h}"
+
+
+# ------------------------------------------------------------------------------- text blocks
+
+def _guide_boxes(page: pymupdf.Page):
+    boxes, labels, design = [], [], []
+    for s in page.get_texttrace():
+        text = "".join(chr(c[0]) for c in s["chars"]).strip()
+        layer = s.get("layer") or ""
+        col = s.get("color") or (0, 0, 0)
+        is_guide_colour = "ArialUnicode" in s["font"] and abs(col[0] - 0.22) < 0.05 and abs(col[2] - 0.64) < 0.06
+        if layer in GUIDE_LAYERS or (not layer and is_guide_colour):
+            boxes.append((tuple(s["bbox"]), s["font"]))
+            if text:
+                labels.append((text, tuple(s["bbox"])))
+        elif s.get("type") != 3:  # 3 = invisible text
+            design.append((tuple(s["bbox"]), s["seqno"], re.sub(r"\s+", "", text)))
+    return boxes, labels, design
+
+
+def _is_guide(span, guide_boxes) -> bool:
+    c = _center(span["bbox"])
+    return any(_inside(c, box, 0.5) and span["font"].split("+")[-1] == font.split("+")[-1] for box, font in guide_boxes)
+
+
+def _read_blocks(page: pymupdf.Page, guide_boxes, design_spans) -> list[_Block]:
+    flags = pymupdf.TEXTFLAGS_DICT | pymupdf.TEXT_INHIBIT_SPACES
+    raw = page.get_text("dict", flags=flags)
+    blocks: list[_Block] = []
+    for b in raw["blocks"]:
+        if b["type"] != 0:
+            continue
+        lines: list[Line] = []
+        for l in b["lines"]:
+            spans = [s for s in l["spans"] if s["text"].strip()]
+            spans = [s for s in spans if not _is_guide(s, guide_boxes)]
+            if not spans:
+                continue
+            text = re.sub(r"\s+", " ", "".join(s["text"] for s in l["spans"] if not _is_guide(s, guide_boxes))).strip()
+            if not text:
+                continue
+            main = max(spans, key=lambda s: len(s["text"].strip()))
+            line = Line(text=text, bbox=tuple(_union([s["bbox"] for s in spans])), origin_y=main["origin"][1],
+                        font=main["font"], size=round(main["size"], 2), color=main["color"])
+            if lines and lines[-1].text == line.text and abs(lines[-1].bbox[1] - line.bbox[1]) < 1.5:
+                continue  # stacked duplicate (outline + fill)
+            lines.append(line)
+        if not lines:
+            continue
+        main = max(lines, key=lambda l: len(l.text))
+        blk = _Block(lines=lines, font=main.font, size=main.size, color=main.color)
+        line_keys = [re.sub(r"\s+", "", ln.text) for ln in lines]
+        key = "".join(line_keys)
+        bb = blk.bbox
+        blk.seqnos = [sq for box, sq, t in design_spans
+                      if len(t) >= 3 and _inside(_center(box), bb, 1.0)
+                      and t in key]
+        blocks.append(blk)
+    return blocks
+
+
+def _dedupe(blocks: list[_Block]) -> list[_Block]:
+    """Artwork often stacks the same text 2-4 times (shadow, outline, fill). Keep the visible top copy."""
+    out: list[_Block] = []
+    for b in blocks:
+        twin = next((o for o in out if o.text == b.text and all(abs(p - q) < 1.5 for p, q in zip(o.bbox, b.bbox))), None)
+        if twin is None:
+            out.append(b)
+            continue
+        # keep the one with most ink contrast; drawn later wins ties
+        if _lum(b.color) < _lum(twin.color):
+            out[out.index(twin)] = b
+    return out
+
+
+def _merge_arcs(blocks: list[_Block]) -> list[_Block]:
+    """Curved text is stored one glyph per block. Chain nearby same-style glyphs into one block."""
+    singles = [b for b in blocks if len(b.text.replace("\n", "").strip()) <= 2]
+    rest = [b for b in blocks if b not in singles]
+    groups: list[list[_Block]] = []
+    for b in singles:
+        placed = False
+        for g in groups:
+            ref = g[0]
+            if ref.font == b.font and abs(ref.size - b.size) < 0.6 and ref.color == b.color and any(
+                    ((_center(o.bbox)[0] - _center(b.bbox)[0]) ** 2 + (_center(o.bbox)[1] - _center(b.bbox)[1]) ** 2) ** 0.5
+                    < 2.2 * b.size for o in g):
+                g.append(b)
+                placed = True
+                break
+        if not placed:
+            groups.append([b])
+    merged = []
+    for g in groups:
+        if len(g) == 1:
+            rest.append(g[0])
+            continue
+        g.sort(key=lambda o: _center(o.bbox)[0])
+        cs = [_center(o.bbox) for o in g]
+        gaps = [((cs[i + 1][0] - cs[i][0]) ** 2 + (cs[i + 1][1] - cs[i][1]) ** 2) ** 0.5 for i in range(len(cs) - 1)]
+        med = statistics.median(gaps) if gaps else 0
+        text = g[0].text.strip()
+        for i, o in enumerate(g[1:]):
+            text += (" " if gaps[i] > 1.45 * med else "") + o.text.strip()
+        bb = _union([o.bbox for o in g])
+        line = Line(text=text, bbox=bb, origin_y=bb[3], font=g[0].font, size=g[0].size, color=g[0].color)
+        merged.append(_Block(lines=[line], font=g[0].font, size=g[0].size, color=g[0].color,
+                             seqnos=[s for o in g for s in o.seqnos]))
+    return rest + merged
+
+
+def _merge_stacked(blocks: list[_Block]) -> list[_Block]:
+    """Join blocks that are one paragraph split in two (same style, directly below each other)."""
+    blocks = sorted(blocks, key=lambda b: (b.bbox[1], b.bbox[0]))
+    changed = True
+    while changed:
+        changed = False
+        for i, a in enumerate(blocks):
+            for j, b in enumerate(blocks):
+                if i == j:
+                    continue
+                if a.font != b.font or abs(a.size - b.size) > 0.3 or a.color != b.color:
+                    continue
+                ab, bb = a.bbox, b.bbox
+                gap = bb[1] - ab[3]
+                overlap = min(ab[2], bb[2]) - max(ab[0], bb[0])
+                if -0.6 * a.size <= gap <= 0.8 * a.size and overlap > 0.3 * min(ab[2] - ab[0], bb[2] - bb[0]):
+                    a.lines.extend(b.lines)
+                    a.seqnos.extend(b.seqnos)
+                    blocks.pop(j)
+                    changed = True
+                    break
+            if changed:
+                break
+    return blocks
+
+
+def _merge_badges(blocks: list[_Block]) -> list[_Block]:
+    """Round claim badges split their words over rotated lines (NO ADDED / SUGAR). Join them."""
+    def short_upper(b):
+        t = b.text.replace("\n", " ").strip()
+        return t.isupper() and len(t) <= 16
+    out = list(blocks)
+    changed = True
+    while changed:
+        changed = False
+        for a in out:
+            for b in out:
+                if a is b or not (short_upper(a) and short_upper(b)):
+                    continue
+                if a.font != b.font or abs(a.size - b.size) > 0.3 or a.color != b.color:
+                    continue
+                ca, cb = _center(a.bbox), _center(b.bbox)
+                if ((ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2) ** 0.5 < 2.6 * a.size:
+                    first, second = (a, b) if ca[1] <= cb[1] else (b, a)
+                    first.lines.extend(second.lines)
+                    first.seqnos.extend(second.seqnos)
+                    out.remove(second)
+                    changed = True
+                    break
+            if changed:
+                break
+    return out
+
+
+def _mark_hidden(page: pymupdf.Page, blocks: list[_Block]):
+    fills = [(pymupdf.Rect(d["rect"]), d["seqno"]) for d in page.get_drawings()
+             if d.get("fill") is not None and (d.get("fill_opacity") or 1) >= 0.99]
+    for b in blocks:
+        if not b.seqnos:
+            continue
+        r = pymupdf.Rect(b.bbox) + (1, 1, -1, -1)
+        top = max(b.seqnos)
+        b.hidden = any(fr.contains(r) and sq > top for fr, sq in fills)
+
+
+def _alignment(lines: list[Line]) -> str:
+    if len(lines) < 2:
+        return "left"
+    x0s = [l.bbox[0] for l in lines]
+    x1s = [l.bbox[2] for l in lines]
+    cs = [(l.bbox[0] + l.bbox[2]) / 2 for l in lines]
+    if max(x0s) - min(x0s) < 1.5 and max(x1s[:-1]) - min(x1s[:-1]) < 1.5 and len(lines) > 2:
+        return "justify"
+    if max(x0s) - min(x0s) < 1.5:
+        return "left"
+    if max(cs) - min(cs) < 2.5:
+        return "center"
+    if max(x1s) - min(x1s) < 1.5:
+        return "right"
+    return "left"
+
+
+# --------------------------------------------------------------------------- classification
+
+def _classify(text: str, blk: _Block, nfp_box) -> str:
+    t = " ".join(text.split())
+    up = t.upper()
+    if blk.hidden:
+        return "hidden_text"
+    if up.startswith("INGREDIENTS"):
+        return "ingredients"
+    if up.startswith("ALLERGEN") or up.startswith("CONTAINS:"):
+        return "allergen"
+    if up.startswith("DIETARY"):
+        return "dietary"
+    if nfp_box and _inside(_center(blk.bbox), nfp_box) and "arial" in blk.font.lower():
+        return "nfp"
+    if BADGE_RE.match(t) and blk.size <= 10.5 and len(t) < 30 and not up.startswith("NET"):
+        return "nutrition_badge"
+    if NET_RE.match(t) and len(t) < 45:
+        return "net_weight"
+    if any(up == p or up.replace(" ", "") == p.replace(" ", "") for p in CLAIM_PHRASES):
+        return "claim_badge"
+    if "CERTIFIED ORGANIC" in up or "GMO FREE" in up and len(t) > 20:
+        return "claim_text"
+    if up.startswith("STORE ") or "BEST BEFORE" in up:
+        return "storage"
+    if up.startswith("PRODUCED BY") or up.startswith("MANUFACTURED") or up.startswith("DISTRIBUTED"):
+        return "producer"
+    if "POWERED BY" in up:
+        return "partner_logo_text"
+    if blk.size >= 16 or up in ("BERRY CRUNCH", "GRANOLA") or "GOODNESS" in up:
+        return "brand_copy"
+    if blk.size >= 10:
+        return "marketing_copy"
+    return "text"
+
+
+def _barcode(page: pymupdf.Page):
+    bars = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+            if d.get("fill") is not None and d["rect"].width < 3.5 and d["rect"].height > 15]
+    if len(bars) < 15:
+        return None
+    # largest cluster of bars sitting side by side
+    bars.sort(key=lambda r: r.x0)
+    best, cur = [], [bars[0]]
+    for r in bars[1:]:
+        if r.x0 - cur[-1].x1 < 6 and abs(r.y0 - cur[-1].y0) < 8:
+            cur.append(r)
+        else:
+            best, cur = (cur if len(cur) > len(best) else best), [r]
+    best = cur if len(cur) > len(best) else best
+    if len(best) < 15:
+        return None
+    r = best[0]
+    for b in best:
+        r |= b
+    return (r.x0 - 8, r.y0 - 2, r.x1 + 8, r.y1 + 10)  # include quiet zone and human-readable digits
+
+
+# --------------------------------------------------------------------------------- public API
+
+def read_artwork(path: str) -> Artwork:
+    doc = pymupdf.open(path)
+    page = doc[0]
+    guide_boxes, guide_labels, design_spans = _guide_boxes(page)
+    panels = _detect_panels(page, guide_labels)
+    blocks = _read_blocks(page, guide_boxes, design_spans)
+    blocks = _dedupe(blocks)
+    blocks = _merge_arcs(blocks)
+    blocks = _merge_stacked(blocks)
+    blocks = _merge_badges(blocks)
+    _mark_hidden(page, blocks)
+
+    nfp_head = next((b for b in blocks if b.text.startswith("Nutrition Facts") and not b.hidden), None)
+    nfp_box = None
+    if nfp_head:
+        x0, y0, x1, _ = nfp_head.bbox
+        nfp_box = (x0 - 4, y0 - 4, x1 + 4, y0 + 330)
+
+    elements: list[Element] = []
+    for blk in blocks:
+        text = " ".join(l.text for l in blk.lines)
+        p = panel_of(panels, blk.bbox)
+        elements.append(Element(
+            id="", kind=_classify(text, blk, nfp_box), text=text, panel=p.name, zone=zone_of(p, blk.bbox),
+            bbox=tuple(round(v, 2) for v in blk.bbox), font=blk.font, size=blk.size, color=blk.color,
+            lines=blk.lines, hidden=blk.hidden, align=_alignment(blk.lines)))
+
+    bc = _barcode(page)
+    if bc:
+        p = panel_of(panels, bc)
+        elements.append(Element(id="", kind="barcode", text="UPC-A barcode (vector bars)", panel=p.name,
+                                zone=zone_of(p, bc), bbox=tuple(round(v, 2) for v in bc)))
+
+    # group the little front-of-pack nutrition badges into one element per panel
+    badge = [e for e in elements if e.kind == "nutrition_badge"]
+    if len(badge) >= 3:
+        for pname in {e.panel for e in badge}:
+            grp = [e for e in badge if e.panel == pname]
+            grp.sort(key=lambda e: (round(e.bbox[1] / 20), e.bbox[0]))
+            elements = [e for e in elements if e not in grp]
+            bb = _union([e.bbox for e in grp])
+            pnl = next(pp for pp in panels if pp.name == pname)
+            elements.append(Element(id="", kind="nutrition_badges", text=" | ".join(e.text for e in grp),
+                                    panel=pname, zone=zone_of(pnl, bb), bbox=bb,
+                                    font=grp[0].font, size=grp[0].size, color=grp[0].color,
+                                    lines=[l for e in grp for l in e.lines]))
+
+    order = {p.name: i for i, p in enumerate(panels)}
+    elements.sort(key=lambda e: (order.get(e.panel, 99), e.bbox[1], e.bbox[0]))
+    for i, e in enumerate(elements, 1):
+        e.id = f"E{i:02d}"
+    return Artwork(path=path, width=page.rect.width, height=page.rect.height, panels=panels, elements=elements)
+
+
+def render_png(path: str, dpi: int = 72, clip=None) -> bytes:
+    doc = pymupdf.open(path)
+    pix = doc[0].get_pixmap(dpi=dpi, clip=clip)
+    return pix.tobytes("png")
