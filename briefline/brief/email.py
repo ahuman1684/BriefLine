@@ -23,9 +23,11 @@ def heuristic_extract(email: str) -> dict:
         low = s.lower()
         quotes = re.findall(QUOTE_RE, s)
         used = False
-        m = re.search(rf"from\s+({UNIT_RE})\s+to\s+({UNIT_RE})", low)
+        spans = []
+        m = re.search(rf"from\s+({UNIT_RE})\s+to\s+({UNIT_RE})", s, re.I)
         if m:
             changes.append({"type": "net_quantity", "old_text": m.group(1), "new_text": m.group(2), "quote": s, "details": ""})
+            spans.append(m.span())
             used = True
         if len(quotes) >= 2 and re.search(r"replac|change|swap|instead|with|to\b", low):
             changes.append({"type": "copy_replace", "old_text": quotes[0], "new_text": quotes[-1], "quote": s, "details": ""})
@@ -59,11 +61,16 @@ def heuristic_extract(email: str) -> dict:
             changes.append({"type": "barcode", "old_text": "", "new_text": "", "quote": s,
                             "details": "New barcode to follow; leave empty for now"})
             used = True
-        if not used:
-            m = re.search(r"(?:change|update|move)\s+(?:the\s+)?(?:[\w ]+?\s+)?from\s+(.+?)\s+to\s+(.+?)(?:[.;,](?!\d)|\s+and\s|$)", s, re.I)
-            if m:
-                changes.append({"type": "copy_replace", "old_text": m.group(1).strip(" \"“”"), "new_text": m.group(2).strip(" \"“”"),
-                                "quote": s, "details": ""})
+        if (not used or spans) and not quotes and re.search(r"\b(chang|updat|mov|switch|replac)\w*", low):
+            # every "<field> from X to Y" clause: "the strength from 10 mg to 20 mg throughout, and the pack size from ..."
+            for m in re.finditer(r"\bfrom\s+(.+?)\s+to\s+(.+?)(?=\s+(?:throughout|everywhere|on (?:all|every) panels?)\b|"
+                                 r"[.;,](?!\d)|\s+and\s|$)", s, re.I):
+                if any(a < m.end() and m.start() < b for a, b in spans):
+                    continue
+                old, new = m.group(1).strip(" \"“”"), m.group(2).strip(" \"“”")
+                if len(old) > 60 or len(new) > 60 or re.match(r"(the|our|my|your)\b", old, re.I):
+                    continue
+                changes.append({"type": "copy_replace", "old_text": old, "new_text": new, "quote": s, "details": ""})
     return {"changes": changes, "ambiguities": [] if changes else ["No specific change could be read from the request."]}
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from .. import categories as cats
 from .. import domain as d
 from ..models import Artwork, ContentSheet, Finding
 
@@ -15,21 +16,26 @@ def _f(findings, check, status, message, **kw):
     findings.append(Finding(id=f"F{len(findings) + 1}", check=check, status=status, message=message, **kw))
 
 
-def upc_check_digit(code: str) -> tuple[bool, int | None]:
+def gtin_check_digit(code: str) -> tuple[bool, int | None]:
+    """GS1 mod-10 check digit for GTIN-8, UPC-A (GTIN-12), EAN-13 and GTIN-14."""
     digits = [int(c) for c in re.sub(r"\D", "", code)]
-    if len(digits) != 12:
+    if len(digits) not in (8, 12, 13, 14):
         return False, None
-    s = 3 * sum(digits[0:11:2]) + sum(digits[1:11:2])
+    body = digits[:-1]
+    s = sum(v * (3 if i % 2 == 0 else 1) for i, v in enumerate(reversed(body)))
     cd = (10 - s % 10) % 10
-    return cd == digits[11], cd
+    return cd == digits[-1], cd
 
 
-REQUIRED = [
-    ("Net quantity statement", r"\bnet\s*(wt|weight|quantity|contents)\b|\b\d+(?:\.\d+)?\s?(?:g|kg|oz|lb|ml|fl oz|l)\b", "21 CFR 101.105"),
-    ("Ingredient statement", r"\bingredients?\b", "21 CFR 101.4"),
-    ("Nutrition Facts panel", r"nutrition\s+facts|supplement\s+facts", "21 CFR 101.9"),
-    ("Manufacturer, packer or distributor", r"manufactured|distributed|packed\s+(for|by)|produced\s+(for|by)|made\s+(for|by)", "21 CFR 101.5"),
-]
+upc_check_digit = gtin_check_digit  # kept for callers that predate EAN/GTIN-14 support
+
+GTIN_NAMES = {8: "GTIN-8", 12: "UPC-A", 13: "EAN-13", 14: "GTIN-14"}
+NDC_RE = re.compile(r"\bNDC[:#\s]*((\d{4,5})-(\d{3,4})-(\d{1,2}))\b", re.I)
+
+
+def _ndc_ok(code: str) -> bool:
+    a, b, c = code.split("-")
+    return (len(a), len(b), len(c)) in ((4, 4, 2), (5, 3, 2), (5, 4, 1), (5, 4, 2))
 
 
 def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]:
@@ -41,13 +47,17 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
         _f(F, "Readable text", "review", f"Only {len(visible)} text blocks could be read" +
            (" from this image. Photos and low-resolution images limit OCR; upload the PDF artwork or a flat export for a full check."
             if art.raster else "."), cite="Reading confidence")
-    for name, rx, cite in REQUIRED:
-        hit = re.search(rx, all_text, re.I)
+    cat_key = cats.category_of(art, sheet)
+    cat = cats.get(cat_key)
+    for req in cat.required:
+        hit = re.search(req.pattern, all_text, re.I)
         if hit:
-            _f(F, "Required statement", "pass", f"{name} found", cite=cite)
+            _f(F, "Required statement", "pass", f"{req.name} found", cite=req.cite)
         else:
-            _f(F, "Required statement", "review" if (art.raster or few) else "fail",
-               f"{name} not found" + (" (it may be present but unreadable)" if art.raster else ""), cite=cite)
+            _f(F, "Required statement", "review" if (art.raster or few or req.severity == "review") else "fail",
+               f"{req.name} not found" + (" (it may be present but unreadable)" if art.raster else "") +
+               ("; required when it applies to this product" if req.severity == "review" and not art.raster else ""),
+               cite=req.cite, evidence=f"Rule pack: {cat.label}")
     nfp_els = art.of_kind("nfp")
     nfp = d.parse_nfp(" ".join(e.text for e in nfp_els)) if nfp_els else {}
     nfp_ids = [e.id for e in nfp_els]
@@ -92,17 +102,50 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
            if not ok else "Servings match the net weight",
            evidence=w, cite="21 CFR 101.9(b)(8)", element_ids=nfp_ids + [e.id for e in nets])
     # --- net quantity format and placement
+    net_cite = {"cosmetics": "21 CFR 701.13", "pharma": "21 CFR 201.51"}.get(cat_key, "21 CFR 101.105(b)")
     for e in nets:
+        kind = d.quantity_kind(e.text)
+        if kind == "count":
+            continue  # a count ("30 tablets", "1 pair") needs no second unit
+        if kind == "volume":
+            ml, floz = (d.parse_ml(re.sub(r"\d+(?:[.,]\d+)?\s?fl\.?\s?oz", "", e.text, flags=re.I)),
+                        d.parse_floz(e.text))
+            both = bool(ml) and floz is not None
+            _f(F, "Net quantity in metric and US units", "pass" if both else "fail",
+               f"“{e.text}” states mL and fl oz" if both else f"“{e.text}” needs both mL and fluid ounces",
+               cite=net_cite, element_ids=[e.id])
+            if both:
+                exact = ml / d.ML_PER_FLOZ
+                places = len(re.search(r"\d+(?:\.(\d+))?\s?fl", e.text, re.I).group(1) or "")
+                tol = 0.5 * 10 ** -places + 1e-9
+                ok = abs(exact - floz) <= tol
+                _f(F, "Metric and US units agree", "pass" if ok else "fail",
+                   f"{d._round1(ml)} mL is {exact:.2f} fl oz; the pack says {d._round1(floz)} fl oz" if not ok
+                   else f"{d._round1(ml)} mL = {d._round1(floz)} fl oz", expected=f"{exact:.{max(places, 1)}f} fl oz",
+                   found=f"{d._round1(floz)} fl oz", evidence=f"{d._round1(ml)} ÷ 29.5735 = {exact:.3f}", cite=net_cite,
+                   element_ids=[e.id])
+            continue
         has_oz = bool(re.search(r"\boz\b", e.text, re.I))
         _f(F, "Net quantity in metric and US units", "pass" if has_oz else "fail",
            f"“{e.text}” has no ounce declaration" if not has_oz else f"“{e.text}” states both units",
-           cite="21 CFR 101.105(b)", element_ids=[e.id])
+           cite=net_cite, element_ids=[e.id])
+        g = re.search(r"(\d+(?:[.,]\d+)?)\s?(kg|g)\b", e.text, re.I)
+        oz = re.search(r"(\d+(?:[.,]\d+)?)\s?oz\b", e.text, re.I)
+        if g and oz and not re.search(r"\blb\b", e.text, re.I):
+            grams = float(g.group(1).replace(",", ".")) * (1000 if g.group(2).lower() == "kg" else 1)
+            exact = grams / d.G_PER_OZ
+            places = len(oz.group(1).split(".")[1]) if "." in oz.group(1) else 0
+            ok = abs(exact - float(oz.group(1))) <= 0.5 * 10 ** -places + 0.05
+            _f(F, "Metric and US units agree", "pass" if ok else "fail",
+               f"{d._round1(grams)} g is {exact:.1f} oz; the pack says {oz.group(1)} oz" if not ok
+               else f"{d._round1(grams)} g = {oz.group(1)} oz", evidence=f"{d._round1(grams)} ÷ 28.3495 = {exact:.2f}",
+               cite=net_cite, element_ids=[e.id])
     pdp = next((p for p in art.panels if "principal" in p.name.lower()), None)
-    if pdp:
+    if pdp and cat_key in ("food", "cosmetics"):
         on_pdp = [e for e in nets if e.panel == pdp.name]
         _f(F, "Net quantity on principal display panel", "pass" if on_pdp else "fail",
            "Net quantity is on the front panel" if on_pdp else "No net quantity on the front (principal display) panel",
-           cite="21 CFR 101.105(a), (f)")
+           cite="21 CFR 701.13(a)" if cat_key == "cosmetics" else "21 CFR 101.105(a), (f)")
     # --- claims vs ingredients
     vegan_els = [e for e in art.elements if not e.hidden and "vegan" in e.text.lower()]
     nv = d.has_term(ing_text, d.NON_VEGAN_TERMS)
@@ -122,7 +165,7 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
            cite="21 CFR 101.9(c)(6)(iii)", element_ids=nfp_ids)
     # --- allergens
     alg = next(iter(art.of_kind("allergen")), None)
-    present = d.allergens_in(ing_text)
+    present = d.allergens_in(ing_text) if cat_key == "food" else {}
     if present:
         stmt = alg.text.lower() if alg else ""
         for grp, terms in present.items():
@@ -159,15 +202,18 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
         if re.search(r"\bkJ\b|\bSalt\b", b.text):
             _f(F, "Front-of-pack nutrition format", "review",
                "Badges use EU style (kJ, “Salt”) on a US pack; US labels declare sodium", element_ids=[b.id])
+    _category_checks(F, art, sheet, cat_key, all_text, ing_text, items)
     # --- content sheet vs artwork
     if sheet:
-        f = sheet.get("UPC / Barcode")
-        if f and len(re.sub(r"\D", "", f.value)) < 12:
+        f = sheet.get("UPC / Barcode") or next((x for x in sheet.fields if re.search(r"\b(upc|gtin|ean|barcode)\b", x.label, re.I)), None)
+        if f and len(re.sub(r"\D", "", f.value)) < 8:
             _f(F, "UPC check digit", "review", f"No GTIN yet in the content sheet (“{f.value}”)", evidence=f"Content sheet {f.cell}")
         elif f:
-            ok, cd = upc_check_digit(f.value)
+            ok, cd = gtin_check_digit(f.value)
+            kind = GTIN_NAMES.get(len(re.sub(r"\D", "", f.value)), "GTIN")
             _f(F, "UPC check digit", "pass" if ok else "fail",
-               f"UPC {f.value} check digit is valid" if ok else f"UPC {f.value} check digit should be {cd}",
+               f"{kind} {f.value} check digit is valid" if ok else (f"{kind} {f.value} check digit should be {cd}" if cd is not None
+                                                                     else f"“{f.value}” is not 8, 12, 13 or 14 digits"),
                cite="GS1 General Specifications", evidence=f"Content sheet {f.cell}")
         for name, v in n.items():
             sf = sheet.get(f"Nutrition: {name}") or sheet.get(f"Nutrition: Incl. {name}")
@@ -199,9 +245,123 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
                        evidence=f"Content sheet {sf.cell}", element_ids=[ing.id])
     if art.raster:  # on images, "not found" may just mean "not read": absence-based failures go to a person
         absence = {"Organic certifier statement", "Manufacturer address", "Net quantity on principal display panel",
-                   "Serving size unit", "Allergen declaration", "Net quantity in metric and US units"}
+                   "Serving size unit", "Allergen declaration", "Net quantity in metric and US units",
+                   "Flammability warning", "Rx only legend", "Lot and expiry area", "Inactive ingredients order"}
         for f in F:
             if f.status == "fail" and f.check in absence:
                 f.status = "review"
                 f.evidence = (f.evidence + " · " if f.evidence else "") + "image read by OCR; confirm on the artwork"
     return F
+
+
+# ------------------------------------------------------------------------------ category checks
+
+ALCOHOL_RE = re.compile(r"\balcohol( denat\.?)?\b|\bethanol\b|\bsd alcohol\b", re.I)
+
+
+def _strengths(text: str) -> list[str]:
+    return [f"{d._round1(float(v))} {u.lower()}" for v, u in re.findall(r"(\d+(?:\.\d+)?)\s?(mg|mcg|µg)\b", text, re.I)]
+
+
+def _category_checks(F, art: Artwork, sheet, cat_key: str, all_text: str, ing_text: str, items: list[str]):
+    vis = [e for e in art.elements if not e.hidden]
+    # --- GTIN printed under the barcode (every category)
+    for e in vis:
+        digits = re.sub(r"\D", "", e.text)
+        if len(digits) in (8, 12, 13, 14) and len(digits) >= 0.75 * len(re.sub(r"\s", "", e.text)) and \
+                not re.search(r"ndc|lot|exp|tel|phone|\+", e.text, re.I):
+            ok, cd = gtin_check_digit(digits)
+            name = GTIN_NAMES[len(digits)]
+            _f(F, "Barcode number check digit", "pass" if ok else "fail",
+               f"{name} {e.text.strip()} has a valid check digit" if ok else f"{name} {e.text.strip()}: check digit should be {cd}",
+               expected=str(cd), found=digits[-1], evidence=f"GS1 mod-10 over {digits[:-1]}", cite="GS1 General Specifications 7.9",
+               element_ids=[e.id])
+    if cat_key == "pharma":
+        ndcs = [(e, m.group(1)) for e in vis for m in NDC_RE.finditer(e.text)]
+        for e, code in ndcs:
+            ok = _ndc_ok(code)
+            _f(F, "NDC format", "pass" if ok else "fail",
+               f"NDC {code} uses a valid 10-digit configuration" if ok else f"NDC {code} is not 4-4-2, 5-3-2 or 5-4-1 (or 5-4-2)",
+               cite="21 CFR 207.35", element_ids=[e.id])
+        codes = sorted({c for _, c in ndcs})
+        if len(codes) > 1:
+            _f(F, "NDC consistent on every panel", "fail", f"Different NDCs on one carton: {', '.join(codes)}",
+               evidence="; ".join(f"{e.location}: NDC {c}" for e, c in ndcs), cite="21 CFR 201.2, 207.35",
+               element_ids=[e.id for e, _ in ndcs])
+        elif codes:
+            _f(F, "NDC consistent on every panel", "pass", f"NDC {codes[0]} on {len(ndcs)} panel(s)", element_ids=[e.id for e, _ in ndcs])
+        for e in vis:  # a US drug UPC carries the NDC: 3 + 10 NDC digits + check digit
+            digits = re.sub(r"\D", "", e.text)
+            if len(digits) == 12 and digits[0] == "3" and codes and len(digits) >= 0.75 * len(re.sub(r"\s", "", e.text)):
+                inner = digits[1:11]
+                match = [c for c in codes if re.sub(r"\D", "", c) == inner]
+                _f(F, "Barcode carries the NDC", "pass" if match else "fail",
+                   f"UPC {e.text.strip()} encodes NDC {match[0]}" if match else
+                   f"UPC {e.text.strip()} encodes {inner}, which matches no NDC printed on the carton",
+                   evidence=f"UPC digits 2-11 = {inner}; NDCs on pack: {', '.join(codes)}", cite="21 CFR 207.35; GS1 US Healthcare",
+                   element_ids=[e.id])
+        otc = bool(re.search(r"drug facts", all_text, re.I))
+        if not otc:
+            rx = [e for e in vis if re.search(r"\bRx\s*only\b", e.text, re.I)]
+            _f(F, "Rx only legend", "pass" if rx else "fail",
+               "“Rx only” is on the label" if rx else "Prescription drug without the “Rx only” legend",
+               cite="21 CFR 201.100(b)(1)", element_ids=[e.id for e in rx])
+        else:
+            inactive = next((e for e in vis if re.match(r"inactive ingredients", e.text, re.I)), None)
+            if inactive:
+                _, its = d.split_ingredients(re.sub(r"^inactive ingredients\s*:?", "Ingredients:", inactive.text, flags=re.I))
+                names = [re.sub(r"\(.*?\)", "", x).strip().lower() for x in its if x.strip()]
+                ok = names == sorted(names)
+                _f(F, "Inactive ingredients order", "pass" if ok else "fail",
+                   "Inactive ingredients are in alphabetical order" if ok else "Inactive ingredients are not in alphabetical order",
+                   expected=", ".join(sorted(names))[:120], cite="21 CFR 201.66(c)(8)", element_ids=[inactive.id])
+        prominent = [e for e in vis if e.kind in ("active_ingredient", "brand_copy", "marketing_copy", "text", "net_weight")
+                     and re.search(r"tablet|capsule|caplet|mg\b|mcg\b", e.text, re.I)]
+        found = {}
+        for e in prominent:
+            for st in _strengths(e.text):
+                found.setdefault(st, []).append(e)
+        if len(found) > 1:
+            _f(F, "Strength consistent on every panel", "review",
+               f"More than one strength on the carton: {', '.join(found)}",
+               evidence="; ".join(f"{v[0].location}: {k}" for k, v in found.items()),
+               cite="21 CFR 201.100(b)(4)", element_ids=[e.id for v in found.values() for e in v])
+        elif found:
+            k, v = next(iter(found.items()))
+            _f(F, "Strength consistent on every panel", "pass", f"Strength {k} on {len({e.panel for e in v})} panel(s)",
+               element_ids=[e.id for e in v])
+    if cat_key == "cosmetics":
+        alcohol = ALCOHOL_RE.search(ing_text or "")
+        aerosol = re.search(r"\baerosol|pressuri[sz]ed|propellant|butane|propane\b", all_text, re.I)
+        if alcohol or aerosol:
+            warn = [e for e in vis if re.search(r"flammable", e.text, re.I)]
+            _f(F, "Flammability warning", "pass" if warn else ("fail" if aerosol else "review"),
+               "Flammability warning present" if warn else
+               ("Aerosol without the required flammability warning" if aerosol else
+                f"Contains {alcohol.group(0)} but has no “Flammable” warning"),
+               cite="21 CFR 740.11" if aerosol else "21 CFR 740.1; FHSA practice for alcohol-based fragrance",
+               element_ids=[e.id for e in warn])
+    if cat_key in ("general", "pharma", "cosmetics"):
+        by_label: dict[str, dict[str, list]] = {}
+        for e in vis:
+            for m in re.finditer(r"\b(STYLE|COLOU?R(?:WAY)?|SKU|MODEL|ART\.?\s?NO\.?)\s*(?:NO\.?|#|CODE)?\s*:\s*([A-Z0-9][\w/ .-]{1,30}?)"
+                                 r"(?=\s{2,}|\s+(?:STYLE|COLOU?R|SIZE|SKU|MODEL|MADE)\b|$)", e.text, re.I):
+                lab = re.sub(r"[^A-Z]", "", m.group(1).upper()).replace("COLOR", "COLOUR").replace("COLOURWAY", "COLOUR")
+                by_label.setdefault(lab, {}).setdefault(m.group(2).strip().upper(), []).append(e)
+        for lab, vals in by_label.items():
+            if len(vals) > 1:
+                _f(F, "Product data consistent on every panel", "fail",
+                   f"{lab.capitalize()} differs between panels: {', '.join(vals)}",
+                   evidence="; ".join(f"{v[0].location}: {k}" for k, v in vals.items()),
+                   element_ids=[e.id for v in vals.values() for e in v])
+        if sheet:
+            low = " ".join(all_text.split()).lower()
+            for f in sheet.fields:
+                if not re.search(r"\b(style|colou?r(way)?|sku|model|size|ndc|strength|net contents|count|country of origin)\b",
+                                 f.label, re.I) or not f.value.strip():
+                    continue
+                v = " ".join(f.value.split()).lower()
+                ok = v in low or re.sub(r"[^a-z0-9]", "", v) in re.sub(r"[^a-z0-9]", "", low)
+                _f(F, "Content sheet vs artwork", "pass" if ok else "review",
+                   f"{f.label} “{f.value}” is on the artwork" if ok else f"{f.label} “{f.value}” from the content sheet is not on the artwork",
+                   evidence=f"Content sheet {f.cell}")

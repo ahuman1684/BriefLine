@@ -52,6 +52,7 @@ class Artwork(BaseModel):
     panels: list[Panel]
     elements: list[Element]
     raster: bool = False  # True when the artwork is an image (text read by OCR, edits are patches)
+    category: str = ""  # food | cosmetics | pharma | general (see categories.py); "" = detect
 
     def by_id(self, eid: str) -> Optional[Element]:
         return next((e for e in self.elements if e.id == eid), None)
@@ -173,3 +174,7 @@ class BriefResult(BaseModel):
     findings: list[Finding]
     ai_notes: list[str] = Field(default_factory=list)
     llm_log: list[dict] = Field(default_factory=list)
+    category: str = ""
+    category_label: str = ""
+    category_evidence: list[str] = Field(default_factory=list)
+    category_source: str = ""  # "detected" or "chosen"

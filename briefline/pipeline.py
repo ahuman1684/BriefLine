@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import categories as cats
 from .brief import rules
 from .brief.ai_review import ai_impacts, ai_rows, locate_marks
 from .brief.email import extract_changes
@@ -29,6 +30,8 @@ class Session:
     ai_notes: list[str] = field(default_factory=list)
     answers: dict[str, str] = field(default_factory=dict)
     decisions: dict[str, dict] = field(default_factory=dict)  # row id -> {status, new}
+    category: str = "auto"  # auto | food | cosmetics | pharma | general
+    category_evidence: list[str] = field(default_factory=list)
 
     # ------------------------------------------------------------------ steps
     def load(self, use_vision: bool = True):
@@ -44,6 +47,7 @@ class Session:
                     self.reader = "vision"
         self.reader = getattr(self, "reader", "ocr" if self.art.raster else "vector")
         self.sheet = read_sheet(self.sheet_path) if self.sheet_path else None
+        self.set_category(self.category)
         if use_vision and self.client.provider != "groq":  # Groq's free tier has no image models
             png = render_png(self.artwork_path, dpi=VISION_DPI)
             marks = locate_marks(self.art, self.sheet, self.client, png, VISION_DPI)
@@ -52,11 +56,22 @@ class Session:
             self.art.elements.extend(marks)
         return self
 
+    def set_category(self, key: str):
+        """Pick the rulebook: the user's choice, or detection from the pack and the content sheet."""
+        if key in cats.CATEGORIES:
+            self.category, self.category_source = key, "chosen"
+            self.category_evidence = ["Chosen by the user"]
+        else:
+            self.category, self.category_evidence = cats.detect(self.art, self.sheet)
+            self.category_source = "detected"
+        self.art.category = self.category
+
     def analyse(self, use_ai_review: bool = True):
         self.changes, self.ambiguities = extract_changes(self.email, self.client)
         if use_ai_review:
             base = rules.build_brief(self.changes, self.art, self.sheet, self.answers)
-            self.ai_impacts, self.ai_notes = ai_impacts(self.changes, self.art, self.sheet, base.rows, self.email, self.client)
+            self.ai_impacts, self.ai_notes = ai_impacts(self.changes, self.art, self.sheet, base.rows, self.email, self.client,
+                                                        category=self.category)
         return self
 
     def brief(self) -> BriefResult:
@@ -77,7 +92,9 @@ class Session:
         keep = rules.keep_list(self.art, rows, b.near_miss)
         findings = run_checks(self.art, self.sheet)
         return BriefResult(email=self.email, changes=self.changes, rows=rows, questions=questions, keep=keep,
-                           findings=findings, ai_notes=self.ambiguities + self.ai_notes, llm_log=list(self.client.log))
+                           findings=findings, ai_notes=self.ambiguities + self.ai_notes, llm_log=list(self.client.log),
+                           category=self.category, category_label=cats.get(self.category).label,
+                           category_evidence=self.category_evidence, category_source=getattr(self, "category_source", ""))
 
     def decide(self, row, status: str, new: str | None = None):
         self.decisions[row.id] = {"status": status, "new": new, "fingerprint": _fp(row)}
@@ -88,7 +105,7 @@ def _fp(r) -> str:
 
 
 def run(artwork_path: str, sheet_path: str | None, email: str, client: LLMClient | None = None,
-        answers: dict | None = None) -> tuple[Session, BriefResult]:
-    s = Session(artwork_path, sheet_path, email, client or LLMClient(), answers=answers or {})
+        answers: dict | None = None, category: str = "auto") -> tuple[Session, BriefResult]:
+    s = Session(artwork_path, sheet_path, email, client or LLMClient(), answers=answers or {}, category=category)
     s.load().analyse()
     return s, s.brief()

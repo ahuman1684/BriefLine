@@ -230,6 +230,7 @@ def _is_wb(path: str) -> bool:
 def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[ApplyResult],
            sheet: ContentSheet | None, approved_xlsx: str | None = None) -> tuple[Report, Artwork]:
     art2 = read_artwork(v2, ocr="force" if art1.raster else "auto")  # raster: verify what is actually visible
+    art2.category = art1.category  # same rulebook before and after
     res = {r.row_id: r for r in results}
     text2 = " ".join(d.norm(e.text) for e in art2.elements if not e.hidden)
     if art1.raster:  # the new copy is real text on top of the photo: read it exactly as well as by OCR

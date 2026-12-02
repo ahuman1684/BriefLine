@@ -1,0 +1,12 @@
+{"artwork": "samples/categories/MaisonVelours_Nocturne_EDP_50mL_Carton.pdf", "category": "cosmetics",
+ "rows": [
+  {"label": "Front net contents in mL and fl oz", "element": "Net contents", "new": "100 mL / 3\\.4 FL OZ"},
+  {"label": "Side spray size", "current": "VAPORISATEUR", "new": "100 mL"},
+  {"label": "Tagline", "current": "whisper", "new": "Midnight jasmine, amplified"},
+  {"label": "New GTIN", "element": "GTIN"},
+  {"label": "Carton fit", "element": "Carton"}
+ ],
+ "questions": [{"label": "GTIN supplier", "text": "GTIN"}, {"label": "Carton fit", "text": "carton"}],
+ "must_not": [{"label": "No Nutrition Facts row", "element": "Nutrition"}, {"label": "No food allergen row", "element": "Allergen"}],
+ "findings": [{"label": "fl oz does not match mL", "check": "units agree", "message": "1\\.5"},
+              {"label": "No adverse-event contact (MoCRA)", "check": "Required statement", "message": "Adverse-event"}]}

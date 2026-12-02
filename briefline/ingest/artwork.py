@@ -25,7 +25,9 @@ CLAIM_PHRASES = [
     "NO ADDED SUGAR", "OVEN BAKED", "GMO FREE", "HIGH-GRAIN", "GLUTEN FREE", "ORGANIC",
     "NON-GMO", "VEGAN", "KETO", "LOW FAT", "SUGAR FREE",
 ]
-NET_RE = re.compile(r"^\s*(net\s*wt\.?\s*)?\d+(?:[.,]\d+)?\s?(g|kg|oz|lb|ml|l)\b", re.I)
+NET_RE = re.compile(r"^\s*(net\s*(wt|contents|vol)\.?\s*:?\s*|℮\s*)?\d+(?:[.,]\d+)?\s?(fl\.?\s?oz|g|kg|oz|lb|ml|l)\b", re.I)
+COUNT_RE = re.compile(r"^\s*\d+\s*(tablets?|capsules?|caplets?|softgels?|vials?|ampoules?|sachets?|patches|pairs?|pieces|"
+                      r"count|ct|wipes|pods)\b", re.I)
 NFP_RE = re.compile(r"Nutrition Facts|servings per container|Serving size|Amount per serving|Daily Value|Total Fat|"
                     r"Saturated Fat|Cholesterol|Sodium|Total Carbohydrate|Dietary Fiber|Total Sugars|Added Sugars|"
                     r"Vitamin D|Calcium|Iron \d|Potassium", re.I)
@@ -187,41 +189,53 @@ def _is_guide(span, guide_boxes) -> bool:
     return any(_inside(c, box, 0.5) and span["font"].split("+")[-1] == font.split("+")[-1] for box, font in guide_boxes)
 
 
-def _read_blocks(page: pymupdf.Page, guide_boxes, design_spans, textpage=None) -> list[_Block]:
+def _read_blocks(page: pymupdf.Page, guide_boxes, design_spans, textpage=None, panels=None) -> list[_Block]:
     flags = pymupdf.TEXTFLAGS_DICT | (0 if textpage else pymupdf.TEXT_INHIBIT_SPACES)
     raw = page.get_text("dict", flags=flags, textpage=textpage) if textpage else page.get_text("dict", flags=flags)
     blocks: list[_Block] = []
     for b in raw["blocks"]:
         if b["type"] != 0:
             continue
-        lines: list[Line] = []
+        groups: dict[str, list[Line]] = {}  # text never runs across a fold: split by panel
         for l in b["lines"]:
-            spans = [s for s in l["spans"] if s["text"].strip()]
-            spans = [s for s in spans if not _is_guide(s, guide_boxes)]
-            if not spans:
-                continue
-            text = re.sub(r"\s+", " ", "".join(s["text"] for s in l["spans"] if not _is_guide(s, guide_boxes))).strip()
-            if not text:
-                continue
-            main = max(spans, key=lambda s: len(s["text"].strip()))
-            line = Line(text=text, bbox=tuple(_union([s["bbox"] for s in spans])), origin_y=main["origin"][1],
-                        font=main["font"], size=round(main["size"], 2), color=main["color"],
-                        spans=[(s["text"], s["font"]) for s in spans])
-            if lines and lines[-1].text == line.text and abs(lines[-1].bbox[1] - line.bbox[1]) < 1.5:
-                continue  # stacked duplicate (outline + fill)
-            lines.append(line)
-        if not lines:
-            continue
-        main = max(lines, key=lambda l: len(l.text))
-        blk = _Block(lines=lines, font=main.font, size=main.size, color=main.color)
-        line_keys = [re.sub(r"\s+", "", ln.text) for ln in lines]
-        key = "".join(line_keys)
-        bb = blk.bbox
-        blk.seqnos = [sq for box, sq, t in design_spans
-                      if len(t) >= 3 and _inside(_center(box), bb, 1.0)
-                      and t in key]
-        blocks.append(blk)
+            all_spans = [s for s in l["spans"] if not _is_guide(s, guide_boxes)]
+            parts: dict[str, list] = {}
+            for sp in all_spans:
+                key = panel_of(panels, sp["bbox"]).name if panels and len(panels) > 1 and sp["text"].strip() else ""
+                if not key and parts:
+                    key = list(parts)[-1]
+                parts.setdefault(key, []).append(sp)
+            for key, part in parts.items():
+                spans = [s for s in part if s["text"].strip()]
+                if not spans:
+                    continue
+                text = re.sub(r"\s+", " ", "".join(s["text"] for s in part)).strip()
+                if not text:
+                    continue
+                main = max(spans, key=lambda s: len(s["text"].strip()))
+                line = Line(text=text, bbox=tuple(_union([s["bbox"] for s in spans])), origin_y=main["origin"][1],
+                            font=main["font"], size=round(main["size"], 2), color=main["color"],
+                            spans=[(s["text"], s["font"]) for s in spans])
+                lines = groups.setdefault(key, [])
+                if lines and lines[-1].text == line.text and abs(lines[-1].bbox[1] - line.bbox[1]) < 1.5:
+                    continue  # stacked duplicate (outline + fill)
+                lines.append(line)
+        for lines in groups.values():
+            if lines:
+                blocks.append(_block_of(lines, design_spans))
     return blocks
+
+
+def _block_of(lines: list[Line], design_spans) -> _Block:
+    main = max(lines, key=lambda l: len(l.text))
+    blk = _Block(lines=lines, font=main.font, size=main.size, color=main.color)
+    line_keys = [re.sub(r"\s+", "", ln.text) for ln in lines]
+    key = "".join(line_keys)
+    bb = blk.bbox
+    blk.seqnos = [sq for box, sq, t in design_spans
+                  if len(t) >= 3 and _inside(_center(box), bb, 1.0)
+                  and t in key]
+    return blk
 
 
 def _dedupe(blocks: list[_Block]) -> list[_Block]:
@@ -363,8 +377,25 @@ def _classify(text: str, blk: _Block, nfp_box) -> str:
     up = t.upper()
     if blk.hidden:
         return "hidden_text"
-    if up.startswith("INGREDIENTS"):
+    if up.startswith("INGREDIENTS") or up.startswith("INACTIVE INGREDIENTS") or up.startswith("INGRÉDIENTS"):
         return "ingredients"
+    if up.startswith("ACTIVE INGREDIENT") or re.match(r"EACH (FILM-COATED )?(TABLET|CAPSULE|ML|CAPLET)\b.*CONTAINS", up):
+        return "active_ingredient"
+    if re.match(r"(WARNINGS?|CAUTION|FLAMMABLE|DANGER)\b", up) or "OUT OF REACH OF CHILDREN" in up or \
+            "OUT OF THE REACH OF CHILDREN" in up:
+        return "warning"
+    if re.match(r"NDC\s*\d", up):
+        return "ndc"
+    if re.fullmatch(r"RX\s*ONLY\.?", up):
+        return "rx_only"
+    if re.match(r"(LOT|BATCH)\b|EXP(IRY|\.|\s*:|\b)", up) and len(t) < 50:
+        return "lot_exp"
+    if re.match(r"(MADE|MANUFACTURED|ASSEMBLED|PRINTED|PRODUCED) IN\b|PRODUCT OF\b", up) and len(t) < 40:
+        return "origin"
+    if re.match(r"(DIRECTIONS|DOSAGE|HOW TO USE|USAGE)\b", up):
+        return "directions"
+    if re.match(r"(STYLE|COLOU?R|COLOURWAY|SIZE|SKU|MODEL|ART\.?|ITEM)\s*(NO\.?|#|CODE)?\s*:", up):
+        return "spec_field"
     if up.startswith("ALLERGEN") or up.startswith("CONTAINS:"):
         return "allergen"
     if up.startswith("DIETARY INFO") or up.startswith("SUITABLE FOR"):
@@ -375,15 +406,17 @@ def _classify(text: str, blk: _Block, nfp_box) -> str:
         return "nfp"
     if BADGE_RE.match(t) and blk.size <= 10.5 and len(t) < 30 and not up.startswith("NET"):
         return "nutrition_badge"
-    if (NET_RE.match(t) and len(t) < 45) or re.search(r"\bnet\s*(quantity|wt\.?|weight|contents)\s*:?\s*\d", t, re.I):
+    if (NET_RE.match(t) and len(t) < 45) or re.search(r"\bnet\s*(quantity|wt\.?|weight|contents)\s*:?\s*\d", t, re.I) \
+            or (COUNT_RE.match(t) and len(t) < 30):
         return "net_weight"
     if any(up == p or up.replace(" ", "") == p.replace(" ", "") for p in CLAIM_PHRASES):
         return "claim_badge"
     if "CERTIFIED ORGANIC" in up or "GMO FREE" in up and len(t) > 20:
         return "claim_text"
-    if up.startswith("STORE ") or "BEST BEFORE" in up:
+    if up.startswith("STORE ") or "BEST BEFORE" in up or up.startswith("STORAGE"):
         return "storage"
-    if up.startswith("PRODUCED BY") or up.startswith("MANUFACTURED") or up.startswith("DISTRIBUTED"):
+    if re.match(r"(PRODUCED|MANUFACTURED|DISTRIBUTED|MARKETED|IMPORTED|PACKED|MADE)\s+(BY|FOR)\b|MANUFACTURED\b|DISTRIBUTED\b|"
+                r"MFD\.?\s+(BY|FOR)|DIST\.?\s+BY", up):
         return "producer"
     if "POWERED BY" in up:
         return "partner_logo_text"
@@ -586,7 +619,7 @@ def read_artwork(path: str, ocr: str = "auto", vision_lines: list[dict] | None =
         _ink_colours(page, blocks)
         blocks = _merge_badges(blocks)
     else:
-        blocks = _read_blocks(page, guide_boxes, design_spans)
+        blocks = _read_blocks(page, guide_boxes, design_spans, panels=panels)
         blocks = _dedupe(blocks)
         blocks = _merge_arcs(blocks)
         blocks = _merge_stacked(blocks)

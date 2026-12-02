@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from .. import categories as cats
 from .. import domain as d
 from ..models import Artwork, BriefRow, ContentSheet, Element, KeepItem, Question, RequestedChange
 
@@ -16,7 +17,18 @@ KIND_LABEL = {
     "net_weight": "Net weight", "storage": "Storage instructions", "producer": "Producer line",
     "brand_copy": "Brand copy", "nfp": "Nutrition Facts", "nutrition_badges": "Nutrition badges",
     "barcode": "Barcode", "logo": "Logo / certification mark", "text": "Text",
+    "active_ingredient": "Active ingredient / strength", "warning": "Warning statement", "ndc": "NDC",
+    "rx_only": "Rx only legend", "lot_exp": "Lot / expiry area", "origin": "Country of origin",
+    "directions": "Directions", "spec_field": "Product data field",
 }
+NDC_CODE = re.compile(r"\b\d{4,5}-\d{3,4}-\d{1,2}\b")
+STRENGTH = re.compile(r"\d+(?:\.\d+)?\s?(mg|mcg|µg|g|%|mg/ml|iu)\b", re.I)
+
+
+def phrase_re(text: str) -> str:
+    """Regex for a quoted phrase as a whole: "10 mg" must not match inside "110 mg"."""
+    body = r"\s*".join(re.escape(w) for w in text.split())
+    return (r"(?<![\w.])" if text[:1].isalnum() else "") + body + (r"(?![\w])" if text[-1:].isalnum() else "")
 
 
 class Builder:
@@ -27,6 +39,7 @@ class Builder:
         self.notes: list[str] = []
         self.near_miss: list[KeepItem] = []
         self._rule_once: set[str] = set()
+        self.cat = cats.category_of(art, sheet)
 
     # ---------------------------------------------------------------- helpers
     def ans(self, key: str, default: str = "") -> str:
@@ -121,6 +134,9 @@ class Builder:
 
     # ---------------------------------------------------------------- change handlers
     def net_quantity(self, c: RequestedChange):
+        kind = d.quantity_kind(c.new_text) or d.quantity_kind(c.old_text)
+        if kind in ("volume", "count"):
+            return self.net_other(c, kind)
         old_g, new_g = d.parse_grams(c.old_text), d.parse_grams(c.new_text)
         if not new_g:
             self.ask(f"netq:{c.id}", "missing", "What is the new net quantity?", ["Enter value"],
@@ -202,26 +218,9 @@ class Builder:
                                   apply_params={"line_match": rf"^{re.escape(d._round1(ss))}$", "new_line": f"{d._round1(ss)}g"},
                                   confidence="medium")
                     q.affects.append(r2.id)
-        # GTIN
-        if not any(x.type == "barcode" for x in self.changes):
-            bc = self.art.of_kind("barcode")
-            r = self.row(element="Barcode (GTIN)", current="Current barcode", new="New GTIN needed",
-                         location=bc[0].location if bc else "Not found", reason="Any change to declared net content needs a new GTIN "
-                         "(GS1 GTIN Management Standard). The email does not mention the barcode.", source_kind="rule",
-                         source_ref="GS1 GTIN Management Standard", origin="knock_on", rule_id="GTIN-NETQ", change_id=c.id,
-                         element_ids=[b.id for b in bc], apply_mode="note_only", blocking=True)
-            self.ask("gtin", "conflict", "The pack size changes but the email says nothing about the barcode. GS1 requires a new GTIN. Who supplies it?",
-                     ["GS1 team will supply a new GTIN; leave a placeholder", "Keep the current barcode (not allowed by GS1)"], affects=[r.id])
-        # carton
-        if old_g and new_g / old_g >= 1.15 and self.once("CARTON"):
-            r = self.row(element="Carton size / dieline", current=f"Current carton for {c.old_text}",
-                         new="Confirm the carton still fits the product, or supply the new dieline",
-                         location="Whole carton", reason=f"The product grows by {round((new_g / old_g - 1) * 100)}%. "
-                         "A bigger carton changes every panel's size and layout.", source_kind="rule",
-                         source_ref="Pack engineering check", origin="knock_on", rule_id="NETQ-CARTON", change_id=c.id,
-                         apply_mode="note_only", confidence="medium")
-            self.ask("carton", "missing", f"Does {c.new_text} still fit the current carton?",
-                     ["Yes, same carton and dieline", "No, a new dieline will follow"], affects=[r.id])
+        self.gtin_knockon(c, "Any change to declared net content needs a new GTIN")
+        if old_g:
+            self.carton_knockon(c, new_g / old_g)
         printed = next((e.text for e in nets if d.parse_grams(e.text)), "")
         old_num = re.escape(re.sub(r"\D", "", printed or c.old_text) or "")  # sync from what is actually printed
         new_num = re.sub(r"\D", "", c.new_text)
@@ -248,6 +247,170 @@ class Builder:
                          change_id=c.id, apply_mode="sheet_only",
                          apply_params={"ref": f"{f.sheet}!{f.cell}", "value": f"about {d._round1(val)}"})
 
+    def gtin_knockon(self, c: RequestedChange, why: str):
+        if any(x.type == "barcode" for x in self.changes) or not self.once("GTIN"):
+            return
+        bc = self.art.of_kind("barcode")
+        r = self.row(element="Barcode (GTIN)", current="Current barcode", new="New GTIN needed",
+                     location=bc[0].location if bc else "Not found", reason=f"{why} (GS1 GTIN Management Standard). "
+                     "The email does not mention the barcode.", source_kind="rule",
+                     source_ref="GS1 GTIN Management Standard", origin="knock_on", rule_id="GTIN-NETQ", change_id=c.id,
+                     element_ids=[b.id for b in bc], apply_mode="note_only", blocking=True)
+        self.ask("gtin", "conflict", "This change needs a new GTIN under GS1 rules, but the email says nothing about the barcode. "
+                 "Who supplies it?", ["GS1 team will supply a new GTIN; leave a placeholder",
+                                      "Keep the current barcode (not allowed by GS1)"], affects=[r.id])
+
+    def carton_knockon(self, c: RequestedChange, ratio: float):
+        if ratio < 1.15 or not self.once("CARTON"):
+            return
+        r = self.row(element="Carton size / dieline", current=f"Current carton for {c.old_text}",
+                     new="Confirm the carton still fits the product, or supply the new dieline",
+                     location="Whole carton", reason=f"The product grows by {round((ratio - 1) * 100)}%. "
+                     "A bigger carton changes every panel's size and layout.", source_kind="rule",
+                     source_ref="Pack engineering check", origin="knock_on", rule_id="NETQ-CARTON", change_id=c.id,
+                     apply_mode="note_only", confidence="medium")
+        self.ask("carton", "missing", f"Does {c.new_text} still fit the current carton?",
+                 ["Yes, same carton and dieline", "No, a new dieline will follow"], affects=[r.id])
+
+    def ndc_knockon(self, c: RequestedChange, what: str):
+        """Pharma: a new strength needs a new NDC product code; a new pack size a new package code (21 CFR 207.35)."""
+        if self.cat != "pharma":
+            return
+        whats = getattr(self, "_ndc_what", [])
+        if what in whats:
+            return
+        self._ndc_what = whats + [what]
+        if len(self._ndc_what) > 1:  # strength and pack size both change: product and package codes
+            for r in self.rows:
+                if r.rule_id == "NDC-CHANGE":
+                    r.reason = ("A new strength and a new pack size: the NDC product code and package code both change "
+                                "(21 CFR 207.35). The NDC is also encoded in the barcode and the DSCSA 2D code.")
+                    if r.apply_mode == "note_only":
+                        r.new = "New NDC: product and package codes change"
+            q = next((q for q in self.questions if q.key == "ndc"), None)
+            if q:
+                q.text = "The strength and the pack size change, so the NDC changes. What is the new NDC?"
+            return
+        els = [e for e in self.art.elements if not e.hidden and NDC_CODE.search(e.text) and "ndc" in e.text.lower()]
+        part = "product code (middle segment)" if what == "strength" else "package code (last segment)"
+        typed = NDC_CODE.search(self.ans("ndc"))
+        rows = []
+        for e in els:
+            old = NDC_CODE.search(e.text).group(0)
+            rows.append(self.row(element="NDC", current=e.text, new=e.text.replace(old, typed.group(0)) if typed else
+                                 f"New NDC: {part} changes",
+                                 location=e.location, reason=f"A new {what} is a new drug listing: the NDC {part} must change "
+                                 "(21 CFR 207.35). The NDC is also encoded in the barcode and the DSCSA 2D code.",
+                                 source_kind="rule", source_ref="21 CFR 207.35", origin="knock_on", rule_id="NDC-CHANGE",
+                                 change_id=c.id, element_ids=[e.id],
+                                 apply_mode="replace_in_paragraph" if typed else "note_only",
+                                 apply_params={"old": old, "new": typed.group(0)} if typed else {},
+                                 blocking=not typed))
+        if not els:
+            rows.append(self.row(element="NDC", current="(not found on the artwork)", new=f"New NDC: {part} changes",
+                                 location="To be confirmed", reason="21 CFR 207.35", source_kind="rule", source_ref="21 CFR 207.35",
+                                 origin="knock_on", rule_id="NDC-CHANGE", change_id=c.id, apply_mode="note_only", blocking=True))
+        self.ask("ndc", "missing", f"The {what} changes, so the NDC {part} changes too. What is the new NDC?",
+                 ["Regulatory will supply it; mark NDC TBC and block print", "Type the new NDC (e.g. 71234-205-90)"],
+                 evidence="; ".join(f"{e.location}: {e.text[:40]}" for e in els[:3]), affects=[r.id for r in rows])
+        self.gtin_knockon(c, "The NDC is part of the drug's GTIN, so a new NDC needs a new GTIN")
+
+    def also_elsewhere(self, c: RequestedChange, first: Element, old: str, new: str, label_reason: str = ""):
+        """The same copy printed on other panels changes too, so the panels never disagree."""
+        if len(d.norm(old)) < 2:
+            return []
+        rx = phrase_re(old)
+        out = []
+        for e in self.art.elements:
+            if e is first or e.hidden or e.kind in ("logo", "barcode") or not re.search(rx, e.text, re.I):
+                continue
+            exact = d.norm(e.text) == d.norm(old)
+            m = re.search(rx, e.text, re.I)
+            out.append(self.row(element=KIND_LABEL.get(e.kind, "Text"), current=e.text,
+                                new=new if exact else e.text[:m.start()] + new + e.text[m.end():], location=e.location,
+                                reason=f"The same {label_reason or 'copy'} is printed here too; it changes everywhere so the "
+                                       "panels stay consistent.", source_kind="email", source_ref=c.quote, change_id=c.id,
+                                element_ids=[e.id], rule_id="COPY-ALL",
+                                apply_mode="replace_text" if exact else "replace_in_paragraph",
+                                apply_params={} if exact else {"old": m.group(0), "new": new}))
+        return out
+
+    def net_other(self, c: RequestedChange, kind: str):
+        """Net contents by volume (mL / fl oz) or by count (tablets, pairs...)."""
+        nets = [e for e in self.art.of_kind("net_weight") if d.quantity_kind(e.text) == kind]
+        if kind == "volume":
+            old_v, new_v = d.parse_ml(c.old_text), d.parse_ml(c.new_text)
+        else:
+            oc, nc = d.parse_count(c.old_text), d.parse_count(c.new_text)
+            old_v, new_v = (oc[0] if oc else None), (nc[0] if nc else None)
+        if not new_v:
+            self.ask(f"netq:{c.id}", "missing", "What is the new net quantity?", ["Enter value"], evidence=f"Email: “{c.quote}”")
+            return
+        parse = d.parse_ml if kind == "volume" else (lambda t: (d.parse_count(t) or (None,))[0])
+        if old_v and nets and not any(abs((parse(e.text) or 0) - old_v) < 0.6 for e in nets):
+            shown = ", ".join(e.text for e in nets)
+            self.ask(f"netq_conflict:{c.id}", "conflict",
+                     f"The email says the pack is {c.old_text}, but the artwork shows {shown}. Which is right?",
+                     [f"Artwork is right ({shown}); change it to {c.new_text}", "Email is right; the artwork file is out of date"],
+                     evidence=f"Email: “{c.quote}” · Artwork: {shown} at {nets[0].location}")
+        cite = {"cosmetics": "21 CFR 701.13", "pharma": "21 CFR 201.51, 201.100(b)(2)"}.get(self.cat, "21 CFR 101.105")
+        done = set()
+        for e in nets:
+            if kind == "volume":
+                stmt, working = d.us_net_volume(new_v, e.text)
+                self.row(element="Net contents", current=e.text, new=stmt, location=e.location,
+                         reason=f"Pack size change. Liquids state net contents in metric and US fluid ounces ({cite}). {working}.",
+                         source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[e.id],
+                         apply_mode="replace_text", rule_id="NETQ-STATEMENT")
+            else:
+                m = re.search(rf"\b{old_v if old_v else '\\d+'}(\s*)({d.COUNT_UNITS})\b", e.text, re.I) or \
+                    re.search(rf"\b\d+(\s*)({d.COUNT_UNITS})\b", e.text, re.I)
+                newtxt = f"{new_v}{m.group(1)}{m.group(2)}"
+                self.row(element="Quantity", current=e.text, new=e.text[:m.start()] + newtxt + e.text[m.end():],
+                         location=e.location, reason=f"Pack count change ({cite}).", source_kind="email", source_ref=c.quote,
+                         change_id=c.id, element_ids=[e.id], apply_mode="replace_in_paragraph",
+                         apply_params={"old": m.group(0), "new": newtxt}, rule_id="NETQ-STATEMENT")
+            done.add(e.id)
+        # the old quantity quoted inside other copy ("Each carton contains 30 tablets", "VAPORISATEUR 50 mL")
+        if old_v:
+            unit_rx = r"(ml|mL|ML)" if kind == "volume" else rf"({d.COUNT_UNITS})"
+            rx = rf"(?<![\d.]){d._round1(old_v)}(\s*){unit_rx}\b"
+            for e in self.art.elements:
+                if e.id in done or e.hidden or e.kind in ("logo", "barcode"):
+                    continue
+                m = re.search(rx, e.text, re.I if kind == "count" else 0)
+                if not m:
+                    continue
+                newtxt = f"{d._round1(new_v)}{m.group(1)}{m.group(2)}"
+                self.row(element=KIND_LABEL.get(e.kind, "Text"), current=e.text, new=e.text[:m.start()] + newtxt + e.text[m.end():],
+                         location=e.location, reason="The pack size is also stated here; it changes with the net contents.",
+                         source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[e.id], rule_id="NETQ-ALSO",
+                         apply_mode="replace_in_paragraph", apply_params={"old": m.group(0), "new": newtxt})
+                if kind == "count" and re.search(r"[x×]\s*\d+", e.text):
+                    self.ask(f"blister:{c.id}", "missing", f"“{e.text[:70]}” gives a pack layout. What is the layout for {new_v}?",
+                             ["Layout to follow from packaging engineering", "Type it (e.g. 9 × 10)"], evidence=e.location)
+        self.gtin_knockon(c, "Any change to declared net content needs a new GTIN")
+        if self.cat == "pharma":
+            self.ndc_knockon(c, "package size")
+        if old_v:
+            self.carton_knockon(c, new_v / old_v)
+        if self.sheet:
+            for f in self.sheet.fields:
+                if re.search(r"net.?(quantity|weight|contents)|package size|pack size|count|volume", f.label, re.I) and parse(f.value) \
+                        and abs(parse(f.value) - new_v) > 0.5:
+                    val = re.sub(rf"{d._round1(parse(f.value))}" if kind == "count" else r"\d+(?:[.,]\d+)?(?=\s?m?l\b)",
+                                 d._round1(new_v), f.value, count=1, flags=re.I)
+                    self.row(element=f"Content sheet: {f.label}", current=f.value, new=val, location=f"Content sheet, cell {f.cell}",
+                             reason="The approved net quantity must match the new pack.", source_kind="email", source_ref=c.quote,
+                             origin="knock_on", rule_id="SHEET-SYNC", change_id=c.id, apply_mode="sheet_only",
+                             apply_params={"ref": f"{f.sheet}!{f.cell}", "value": val})
+
+    def ing_rule(self) -> str:
+        return {"cosmetics": "Cosmetic ingredients are listed in descending order of predominance; those at 1% or less may "
+                             "follow in any order (21 CFR 701.3(a), (f))",
+                "pharma": "Inactive ingredients on OTC Drug Facts are listed in alphabetical order (21 CFR 201.66(c)(8))",
+                }.get(self.cat, "Ingredients are listed by weight, highest first (21 CFR 101.4(a))")
+
     def ingredient_replace(self, c: RequestedChange):
         ing = next(iter(self.art.of_kind("ingredients")), None)
         if not ing:
@@ -270,8 +433,7 @@ class Builder:
             new_item = f"{new_name} ({m.group(1)}%)" if m else f"{new_name} (TBC%)"
         r = self.row(element="Ingredient list", current=old_item, new=new_item,
                      location=f"{ing.location} (item {idx + 1} of {len(items)})",
-                     reason=f"Recipe change. Ingredients are listed by weight, highest first (21 CFR 101.4(a)); "
-                            f"place {new_name} by its weight.",
+                     reason=f"Recipe change. {self.ing_rule()}; place {new_name} accordingly.",
                      source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[ing.id],
                      apply_mode="replace_in_paragraph", apply_params={"old": old_item, "new": new_item},
                      confidence="high" if score > 0.6 else "medium")
@@ -337,10 +499,11 @@ class Builder:
         new_item = d.title_ingredient(c.new_text)
         pos = self.ans(f"pos:{c.id}")
         r = self.row(element="Ingredient list", current="(not present)", new=new_item, location=ing.location,
-                     reason="New ingredient. Place it by weight, highest first (21 CFR 101.4(a)).", source_kind="email",
+                     reason=f"New ingredient. {self.ing_rule()}.", source_kind="email",
                      source_ref=c.quote, change_id=c.id, element_ids=[ing.id], apply_mode="replace_in_paragraph",
                      apply_params={"insert_after": pos, "new": new_item}, confidence="medium")
-        self.ask(f"pos:{c.id}", "missing", f"Where does {new_item} go in the ingredient list (by weight)?",
+        self.ask(f"pos:{c.id}", "missing", f"Where does {new_item} go in the ingredient list"
+                 f"{' (by weight)' if self.cat == 'food' else ''}?",
                  [f"After {it}" for it in items[:6]], affects=[r.id])
         self._recipe_knockons(c, "", new_item)
 
@@ -358,8 +521,8 @@ class Builder:
         self._recipe_knockons(c, items[idx], "")
 
     def _recipe_knockons(self, c: RequestedChange, old_item: str, new_item: str):
-        # nutrition values
-        if self.once("NFP-TBC"):
+        # nutrition values (food only: other categories carry no Nutrition Facts)
+        if (self.cat == "food" or self.art.of_kind("nfp")) and self.once("NFP-TBC"):
             nfp = self.art.of_kind("nfp")
             r = self.row(element="Nutrition Facts values", current="Values for the current recipe",
                          new="New values from the product team for the new recipe (mark TBC until supplied)",
@@ -381,7 +544,8 @@ class Builder:
                 q.affects.append(r2.id)
         # allergens
         allergen_el = next(iter(self.art.of_kind("allergen")), None)
-        added = {k: v for k, v in d.allergens_in(new_item).items() if k not in d.allergens_in(old_item)}
+        added = {k: v for k, v in d.allergens_in(new_item).items() if k not in d.allergens_in(old_item)} \
+            if self.cat == "food" else {}
         for grp, terms in added.items():
             stmt = allergen_el.text if allergen_el else ""
             if grp.lower() not in stmt.lower() or "may contain" in stmt.lower():
@@ -392,6 +556,12 @@ class Builder:
                          source_kind="rule", source_ref="FALCPA 21 U.S.C. 343(w)", origin="knock_on", rule_id="ALLERGEN-ADD",
                          change_id=c.id, element_ids=[allergen_el.id] if allergen_el else [], apply_mode="note_only",
                          blocking=True)
+        if self.cat == "cosmetics" and re.search(r"\balcohol|ethanol", new_item, re.I) and \
+                not any("flammable" in e.text.lower() for e in self.art.elements) and self.once("FLAMMABLE"):
+            self.row(element="Warning statement", current="(none)", new="Add “Flammable. Keep away from heat and flame.”",
+                     location="Back panel, near the ingredients", reason="Alcohol-based cosmetics carry a flammability warning "
+                     "(21 CFR 740.1).", source_kind="rule", source_ref="21 CFR 740.1", origin="knock_on", rule_id="COS-FLAM",
+                     change_id=c.id, apply_mode="note_only", blocking=True)
         # vegan
         vegan_els = self.has_vegan_claim()
         sheet_vegan = "vegan" in self.sheet_claims().lower()
@@ -477,7 +647,7 @@ class Builder:
                      apply_params={"new_text": "", "pad": round(el.size * 1.9, 1)})
             return
         exact = d.norm(c.old_text) == d.norm(el.text)
-        part = None if exact else re.search(r"\s*".join(re.escape(w) for w in c.old_text.split()), el.text, re.I)
+        part = None if exact else re.search(phrase_re(c.old_text), el.text, re.I)
         if part:  # replace only the quoted words; the rest of the element (e.g. a bold label) stays as set
             full = el.text[:part.start()] + c.new_text + el.text[part.end():]
             r = self.row(element=label, current=el.text, new=full, location=el.location, reason="Copy change requested.",
@@ -491,6 +661,30 @@ class Builder:
                          reason="Marketing copy change requested." if el.kind == "marketing_copy" else "Copy change requested.",
                          source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[el.id],
                          apply_mode="replace_text", confidence="high" if exact else "medium")
+        is_strength = bool(STRENGTH.fullmatch(c.old_text.strip()) and STRENGTH.fullmatch(c.new_text.strip()))
+        is_spec = el.kind == "spec_field" or bool(re.search(r"\b(style|colou?r(way)?|sku|model|size)\b",
+                                                             el.text[:part.start()] if part else "", re.I))
+        if self.cat != "food" or is_strength or is_spec:  # product data printed on several panels must agree
+            more = self.also_elsewhere(c, el, c.old_text, c.new_text, "strength" if is_strength else "")
+            is_spec = is_spec or any(self.art.by_id(x.element_ids[0]).kind == "spec_field" for x in more)
+            if self.sheet:
+                done = {x.apply_params.get("ref") for x in self.rows}
+                for f in self.sheet.fields:
+                    m = re.search(phrase_re(c.old_text), f.value, re.I)
+                    if m and f"{f.sheet}!{f.cell}" not in done and d.similarity(f.value, el.text) <= 0.85:
+                        val = f.value[:m.start()] + c.new_text + f.value[m.end():]
+                        self.row(element=f"Content sheet: {f.label}", current=f.value, new=val,
+                                 location=f"Content sheet, cell {f.cell}", reason="Keep the product record in sync.",
+                                 source_kind="email", source_ref=c.quote, origin="knock_on", rule_id="SHEET-SYNC",
+                                 change_id=c.id, apply_mode="sheet_only", apply_params={"ref": f"{f.sheet}!{f.cell}", "value": val})
+        for x in self.rows:  # name rows by what they are, not by how the text was styled
+            if x.change_id == c.id and x.element in ("Brand copy", "Marketing tagline", "Text") and x.apply_mode != "sheet_only":
+                x.element = "Strength" if is_strength else ("Product copy" if self.cat != "food" and x.rule_id == "COPY-ALL"
+                                                            else x.element)
+        if is_strength:
+            self.ndc_knockon(c, "strength")
+        elif is_spec:
+            self.gtin_knockon(c, "Each colour, size and style variant has its own GTIN")
         old_end, new_end = el.text.strip()[-1:], c.new_text.strip()[-1:]
         if old_end in "!." and new_end.isalnum():
             self.ask(f"punct:{c.id}", "confirm",
@@ -536,6 +730,12 @@ class Builder:
         self.changes = changes
         order = {"net_quantity": 0, "ingredient_replace": 1, "ingredient_remove": 1, "ingredient_add": 1,
                  "copy_replace": 2, "copy_remove": 2, "copy_add": 2, "claim_change": 2, "barcode": 3}
+        nets = self.art.of_kind("net_weight")
+        for i, c in enumerate(changes):  # "change 30 tablets to 90 tablets" is a net-quantity change, however it was phrased
+            k_old, k_new = d.quantity_kind(c.old_text), d.quantity_kind(c.new_text)
+            if c.type in ("copy_replace", "other", "claim_change") and k_old and k_old == k_new and \
+                    len(c.old_text) < 30 and any(d.quantity_kind(e.text) == k_old for e in nets):
+                changes[i] = c.model_copy(update={"type": "net_quantity"})
         for c in sorted(changes, key=lambda c: order.get(c.type, 4)):
             {"net_quantity": self.net_quantity, "ingredient_replace": self.ingredient_replace,
              "ingredient_add": self.ingredient_add, "ingredient_remove": self.ingredient_remove,

@@ -29,6 +29,18 @@ RUNS.mkdir(exist_ok=True)
 SAMPLE_ART = ROOT / "samples" / "DancingFish_BerryCrunch_480g_US_Carton.pdf"
 SAMPLE_SHEET = ROOT / "samples" / "DancingFish_BerryCrunch_US_Content_Sheet.xlsx"
 EMAILS = ROOT / "eval" / "emails"
+PACKS_DIR = ROOT / "samples" / "categories"
+# sample packs beyond food: fictional brands with planted errors (scripts/make_category_samples.py)
+PACKS = {
+    "perfume": {"name": "Eau de parfum carton", "category": "cosmetics", "art": "MaisonVelours_Nocturne_EDP_50mL_Carton.pdf",
+                "sheet": None, "email": "c1_perfume_size.txt", "brand": "Maison Velours Nocturne"},
+    "shoebox": {"name": "Running-shoe box", "category": "general", "art": "Strideform_AeroPace3_ShoeBox.pdf",
+                "sheet": "Strideform_AeroPace3_Content_Sheet.xlsx", "email": "c2_shoe_colourway.txt",
+                "brand": "Strideform AeroPace 3"},
+    "rx": {"name": "Prescription drug carton", "category": "pharma", "art": "NovaGen_Zelvora_10mg_30tab_Carton.pdf",
+           "sheet": None, "email": "c3_rx_strength.txt", "brand": "NovaGen Zelvora 10 mg"},
+}
+PACK_EMAILS = ROOT / "eval" / "categories" / "emails"
 BENCH = ROOT / "samples" / "benchmark"
 WEB = ROOT / "web"
 
@@ -111,6 +123,8 @@ def _state(st: dict) -> dict:
         "email": s.email, "changes": [c.model_dump() for c in b.changes], "notes": b.ai_notes,
         "rows": rows, "questions": [q.model_dump() for q in b.questions],
         "keep": [k.model_dump() for k in b.keep], "findings": [f.model_dump() for f in b.findings],
+        "category": {"key": b.category, "label": b.category_label, "evidence": b.category_evidence,
+                     "source": b.category_source},
         "llm": {"log": log, "totals": totals},
         "progress": {"questions": len(b.questions), "answered": answered, "rows": len(b.rows), "decided": decided},
         "report": st.get("report"), "applied": st.get("applied", False), "downloads": st.get("downloads", []),
@@ -133,6 +147,27 @@ def samples():
     return out
 
 
+@app.get("/api/sample-packs")
+def sample_packs():
+    from .categories import get as cat
+    return [{"id": k, "name": v["name"], "category": v["category"], "category_label": cat(v["category"]).label,
+             "brand": v["brand"], "thumb": f"assets/packs/{k}.jpg", "email": (PACK_EMAILS / v["email"]).read_text().strip()}
+            for k, v in PACKS.items()]
+
+
+@app.post("/api/session/{sid}/category")
+def set_category(sid: str, payload: dict):
+    st = _get(sid)
+    key = str(payload.get("category", "auto"))
+    s: Session = st["session"]
+    s.set_category(key if key in ("food", "cosmetics", "pharma", "general") else "auto")
+    if st.get("mode") == "validate":
+        _validate(st)
+    else:
+        _guidance(st)
+    return _state(st)
+
+
 @app.get("/api/sample-products")
 def sample_products():
     import json
@@ -143,7 +178,7 @@ def sample_products():
 @app.post("/api/session")
 def create(request: Request, email: str = Form(""), artwork: UploadFile | None = File(None),
            sheet: UploadFile | None = File(None), mode: str = Form("revise"), sample_product: str = Form(""),
-           x_passcode: str | None = Header(None)):
+           sample_pack: str = Form(""), category: str = Form("auto"), x_passcode: str | None = Header(None)):
     ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
     _rate_limit(ip)
     _cleanup()
@@ -164,7 +199,17 @@ def create(request: Request, email: str = Form(""), artwork: UploadFile | None =
             if not (sample_product.replace("-", "").isalnum() and (BENCH / f"{sample_product}.pdf").exists()):
                 raise UploadError("Unknown sample product.")
             bench = sample_product
-        if bench:
+        pack = PACKS.get(sample_pack) if sample_pack else None
+        if sample_pack and not pack:
+            raise UploadError("Unknown sample pack.")
+        if pack and not (artwork is not None and artwork.filename):
+            shutil.copy(PACKS_DIR / pack["art"], art_path)
+            info["sample"] = f"pack:{sample_pack}"
+            if pack["sheet"] and not (sheet is not None and sheet.filename):
+                shutil.copy(PACKS_DIR / pack["sheet"], sheet_path)
+            elif not (sheet is not None and sheet.filename):
+                sheet_path = None
+        elif bench:
             info.update(to_pdf((BENCH / f"{bench}.pdf").read_bytes(), f"{bench}.pdf", art_path))
             shutil.copy(BENCH / f"{bench}.xlsx", sheet_path)
             info["sample"] = bench
@@ -173,7 +218,7 @@ def create(request: Request, email: str = Form(""), artwork: UploadFile | None =
         else:
             shutil.copy(SAMPLE_ART, art_path)
             info["sample"] = True
-        if bench:
+        if bench or (pack and not (sheet is not None and sheet.filename)):
             pass
         elif sheet is not None and sheet.filename:
             data = sheet.file.read()
@@ -191,7 +236,8 @@ def create(request: Request, email: str = Form(""), artwork: UploadFile | None =
     except UploadError as e:
         shutil.rmtree(d, ignore_errors=True)
         raise HTTPException(400, str(e))
-    s = Session(str(art_path), str(sheet_path) if sheet_path else None, email, _client(x_passcode))
+    category = category if category in ("food", "cosmetics", "pharma", "general") else "auto"
+    s = Session(str(art_path), str(sheet_path) if sheet_path else None, email, _client(x_passcode), category=category)
     try:
         s.load()
         if mode == "revise":

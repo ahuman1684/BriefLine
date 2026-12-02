@@ -1,0 +1,13 @@
+{"artwork": "samples/categories/Strideform_AeroPace3_ShoeBox.pdf", "sheet": "samples/categories/Strideform_AeroPace3_Content_Sheet.xlsx",
+ "category": "general",
+ "rows": [
+  {"label": "Colour on end label", "current": "COLOUR: BLACK/VOLT", "new": "COLOUR: OBSIDIAN/EMBER"},
+  {"label": "Colour on side panel", "current": "AeroPace 3 . BLACK/VOLT|AeroPace 3 · BLACK/VOLT", "new": "OBSIDIAN/EMBER"},
+  {"label": "Style on end label and side", "current": "STYLE: AP3-104", "new": "STYLE: AP3-117"},
+  {"label": "New GTIN for the new variant", "element": "GTIN"},
+  {"label": "Sheet colourway", "element": "Content sheet: Colourway", "new": "OBSIDIAN/EMBER"},
+  {"label": "Sheet style", "element": "Content sheet: Style", "new": "AP3-117"}
+ ],
+ "questions": [{"label": "GTIN supplier", "text": "GTIN"}],
+ "must_not": [{"label": "Size untouched", "current": "SIZE"}, {"label": "No Nutrition Facts row", "element": "Nutrition"}],
+ "findings": [{"label": "Wrong UPC check digit", "check": "check digit", "message": "should be 8"}]}

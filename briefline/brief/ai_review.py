@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from .. import categories as cats
 from .. import domain as d
 from ..llm.client import LLMClient, mock_key_for
 from ..llm.prompts import IMPACT_SYSTEM, IMPACT_TOOL, MARKS_SYSTEM, MARKS_TOOL
@@ -24,8 +25,10 @@ def _inventory(art: Artwork) -> str:
 
 
 def ai_impacts(changes: list[RequestedChange], art: Artwork, sheet: ContentSheet | None, rule_rows: list[BriefRow],
-               email: str, client: LLMClient) -> tuple[list[dict], list[str]]:
+               email: str, client: LLMClient, category: str = "") -> tuple[list[dict], list[str]]:
+    cat = cats.get(category or cats.category_of(art, sheet))
     user = (
+        f"PRODUCT CATEGORY\n{cat.label} ({cat.examples})\nRules that apply: {cat.regulations}\n\n"
         "REQUESTED CHANGES\n" + json.dumps([c.model_dump(include={"type", "old_text", "new_text", "quote"}) for c in changes], ensure_ascii=False)
         + "\n\nARTWORK ELEMENTS\n" + _inventory(art)
         + "\n\nCONTENT SHEET\n" + json.dumps([{"cell": f.cell, "label": f.label, "value": f.value[:200]}

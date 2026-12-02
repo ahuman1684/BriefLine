@@ -43,13 +43,18 @@ def main():
     lines = ["| Email | Rows found | Questions found | Must-not violations | Rows total | Verified / designer / failed | Unexpected pixel changes | AI cost | Time |",
              "|---|---|---|---|---|---|---|---|---|"]
     details = []
-    tot = {"r": 0, "rn": 0, "q": 0, "qn": 0, "bad": 0}
+    tot = {"r": 0, "rn": 0, "q": 0, "qn": 0, "bad": 0, "f": 0, "fn": 0}
     base = ROOT / "eval" / (sys.argv[1] if len(sys.argv) > 1 else "")
     for email_path in sorted((base / "emails").glob("*.txt")):
         key = json.loads((base / "keys" / f"{email_path.stem}.json").read_text())
         t0 = time.time()
         client = LLMClient()
-        s, b = run(str(ART), str(SHEET), email_path.read_text(), client)
+        art = ROOT / key["artwork"] if key.get("artwork") else ART
+        sheet = (ROOT / key["sheet"] if key.get("sheet") else None) if "artwork" in key else SHEET
+        s, b = run(str(art), str(sheet) if sheet else None, email_path.read_text(), client)
+        got_cat = b.category
+        if key.get("category") and key["category"] != got_cat:
+            details.append(f"- **{email_path.stem}**: category {got_cat}, expected {key['category']}")
         got_rows = [spec["label"] for spec in key["rows"] if any(hit(r, spec) for r in b.rows)]
         got_q = [q["label"] for q in key["questions"] if any(re.search(q["text"], x.text, re.I) for x in b.questions)
                  or any(re.search(q["text"], n, re.I) for n in b.ai_notes)]
@@ -57,8 +62,16 @@ def main():
         for r in b.rows:
             r.status = "accepted"
         v2 = out_dir / f"{email_path.stem}_v2.pdf"
-        res = Applier(str(ART), s.art).run(b.rows, str(v2))
-        rep, _ = verify(str(ART), str(v2), s.art, b.rows, res, s.sheet)
+        res = Applier(str(art), s.art).run(b.rows, str(v2))
+        rep, _ = verify(str(art), str(v2), s.art, b.rows, res, s.sheet)
+        if key.get("findings"):  # planted errors the checks must catch on the current artwork
+            fails = [f for f in b.findings if f.status in ("fail", "review")]
+            for spec in key["findings"]:
+                ok = any(re.search(spec["check"], f.check, re.I) and re.search(spec.get("message", ""), f.message, re.I) for f in fails)
+                tot["f"] += ok
+                tot["fn"] += 1
+                if not ok:
+                    details.append(f"- **{email_path.stem}**: planted error not caught: {spec['label']}")
         n = lambda st: sum(1 for x in rep.rows if x.status == st)
         unexpected = sum(1 for dd in rep.diff if not dd.expected)
         cost = client.totals()["cost_usd"]
@@ -72,7 +85,8 @@ def main():
         tot["r"] += len(got_rows); tot["rn"] += len(key["rows"]); tot["q"] += len(got_q); tot["qn"] += len(key["questions"]); tot["bad"] += len(bad)
     pct = lambda a, b: f"{a / b:.0%}" if b else "n/a"
     summary = (f"Rows recall {tot['r']}/{tot['rn']} ({pct(tot['r'], tot['rn'])}) · questions recall {tot['q']}/{tot['qn']} "
-               f"({pct(tot['q'], tot['qn'])}) · must-not violations {tot['bad']}")
+               f"({pct(tot['q'], tot['qn'])}) · must-not violations {tot['bad']}"
+               + (f" · planted errors caught {tot['f']}/{tot['fn']}" if tot["fn"] else ""))
     md = f"# Evaluation\n\nProvider: `{LLMClient().label}`\n\n{summary}\n\n" + "\n".join(lines) + "\n\n" + "\n".join(details) + "\n"
     (base / "results.md").write_text(md)
     print(md)

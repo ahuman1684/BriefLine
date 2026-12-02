@@ -3,13 +3,16 @@
 CHANGE_TYPES = ["net_quantity", "ingredient_replace", "ingredient_remove", "ingredient_add", "copy_replace",
                 "copy_remove", "copy_add", "barcode", "claim_change", "nutrition_change", "other"]
 
-EXTRACT_SYSTEM = """You read change requests for consumer packaging artwork and turn them into a precise list.
+EXTRACT_SYSTEM = """You read change requests for packaging artwork (food, cosmetics, pharmaceuticals, footwear, any
+consumer product) and turn them into a precise list.
 
 Rules:
 - One item per requested change. Only what the sender asks for; do not add side effects.
 - Recipe or product facts the email states are changes too, even when given as a reason
   ("because we are adding milk chocolate chips" means an ingredient_add).
 - type: one of """ + ", ".join(CHANGE_TYPES) + """.
+  net_quantity covers weight, volume (mL, fl oz) and counts (tablets, pairs). A change of strength, style code,
+  colour or size is a copy_replace with old_text and new_text as the bare values (e.g. "10 mg" -> "20 mg").
 - old_text: the current value or wording the sender refers to, as they wrote it (empty if none).
 - new_text: the new value or wording exactly as written, keeping capitalisation and punctuation.
   For a removal, leave it empty. For "leave it empty / TBC", write "" and explain in details.
@@ -49,14 +52,18 @@ EXTRACT_TOOL = {
     },
 }
 
-IMPACT_SYSTEM = """You are a senior packaging artwork specialist for the US market (FDA 21 CFR 101, FALCPA, GS1).
+IMPACT_SYSTEM = """You are a senior packaging artwork specialist for the US market. Packs can be food, cosmetics and
+fragrance, pharmaceuticals, or general merchandise (footwear, apparel, electronics, household goods); the
+product category and the rules that apply to it are given with each request.
 
-You get: the requested changes, the inventory of printed elements on the current artwork (id, kind,
-panel, text), content-sheet fields, and the rows a rule engine already produced.
+You get: the product category, the requested changes, the inventory of printed elements on the current
+artwork (id, kind, panel, text), content-sheet fields, and the rows a rule engine already produced.
 
 Find what the rule engine MISSED: further elements that must change, or must be checked, because of the
-requested changes. Think about ingredient order and percentages, claims and certifications, shelf life
-and storage wording, regulatory statements, and anything else on the pack that depends on what changed.
+requested changes. Think about the same information repeated on other panels, ingredient order and
+percentages, claims and certifications, warnings, storage wording, codes (GTIN, NDC, style, size),
+regulatory statements for this category, and anything else on the pack that depends on what changed.
+Only apply rules that belong to the given category (no Nutrition Facts or food allergens on a non-food pack).
 
 Rules:
 - Each item must name an element_id that exists in the inventory, or a content-sheet cell as "sheet:<cell>".

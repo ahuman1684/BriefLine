@@ -38,6 +38,12 @@ def _rgb(c: int):
 
 
 def _base(name: str) -> str:
+    """Font identity without the subset prefix; spacing and hyphens vary between the font dict and the text layer
+    ("Nimbus Sans Regular" vs "NimbusSans-Regular")."""
+    return re.sub(r"[\s\-_,]", "", name.split("+")[-1]).lower()
+
+
+def _disp(name: str) -> str:
     return name.split("+")[-1]
 
 
@@ -471,7 +477,7 @@ class Applier:
             placed = lr if placed is None else placed | lr
             y += lp
         mode = "exact_font" if exact else "stand_in_font"
-        note = f"Set in {_base(first.font) if exact else 'Helvetica (stand-in for ' + _base(first.font) + ')'} " \
+        note = f"Set in {_disp(first.font) if exact else 'Helvetica (stand-in for ' + _disp(first.font) + ')'} " \
                f"{size:g} pt, {len(out_lines)} line{'s' if len(out_lines) > 1 else ''}"
         if size < size0:
             note += f"; reduced from {size0:g} pt to fit the free space"
@@ -563,7 +569,7 @@ class Applier:
             y += pitch * ratio
         placed = pymupdf.Rect(box.x0, first.origin_y - size, box.x1, y - pitch * ratio + size * 0.3)
         mode = "exact_font" if exact_all else "partial_stand_in"
-        note = f"Paragraph re-set and justified in {_base(body_font_name)} {size:g} pt, {len(lines)} lines (was {len(el.lines)})"
+        note = f"Paragraph re-set and justified in {_disp(body_font_name)} {size:g} pt, {len(lines)} lines (was {len(el.lines)})"
         if size < size0:
             note += f"; tightened from {size0:g} pt to stay above the next block"
         if missing_words:

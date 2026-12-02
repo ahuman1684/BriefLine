@@ -49,6 +49,67 @@ def parse_grams(text: str) -> float | None:
     return {"g": v, "kg": v * 1000, "oz": v * G_PER_OZ, "lb": v * 453.59237}[unit]
 
 
+ML_PER_FLOZ = 29.5735295625  # US fluid ounce
+COUNT_UNITS = r"tablets?|capsules?|caplets?|softgels?|vials?|ampoules?|sachets?|patches|pairs?|pieces|pcs|count|ct|wipes|pods"
+
+
+def parse_ml(text: str) -> float | None:
+    """Volume in mL from "50 mL", "1.7 FL OZ", "1 L" (the metric figure wins when both are given)."""
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s?(ml|l)\b", text, re.I)
+    if m:
+        v = float(m.group(1).replace(",", "."))
+        return v * (1000 if m.group(2).lower() == "l" else 1)
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s?fl\.?\s?oz\b", text, re.I)
+    return float(m.group(1).replace(",", ".")) * ML_PER_FLOZ if m else None
+
+
+def parse_floz(text: str) -> float | None:
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s?fl\.?\s?oz\b", text, re.I)
+    return float(m.group(1).replace(",", ".")) if m else None
+
+
+def parse_count(text: str) -> tuple[int, str] | None:
+    m = re.search(rf"\b(\d+)\s*({COUNT_UNITS})\b", text, re.I)
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def quantity_kind(text: str) -> str:
+    """"volume", "weight", "count" or "" for a net quantity statement."""
+    if re.search(r"\d\s?(ml|l)\b|fl\.?\s?oz", text, re.I):
+        return "volume"
+    if re.search(r"\d\s?(kg|g|oz|lb)\b", text, re.I):
+        return "weight"
+    if parse_count(text):
+        return "count"
+    return ""
+
+
+def floz_for(ml: float) -> float:
+    """US fluid ounces declared for a metric volume: rounded down to 2 decimals as printed, shown to 1-2 places."""
+    return math.floor(ml / ML_PER_FLOZ * 100) / 100
+
+
+def us_net_volume(ml: float, style: str = "") -> tuple[str, str]:
+    """Net contents for a liquid (21 CFR 701.13 / 101.105): "100 mL / 3.38 FL OZ". `style` is a printed example to follow."""
+    exact = ml / ML_PER_FLOZ
+    m = re.search(r"\d+(?:\.(\d+))?\s?fl\.?\s?oz", style or "", re.I)
+    places = len(m.group(1) or "") if m else 2  # follow the precision already printed on the pack
+    oz_txt = f"{exact:.{places}f}"
+    oz_txt = oz_txt.rstrip("0").rstrip(".") if "." in oz_txt and places == 2 else oz_txt
+    ml_txt = _round1(ml)
+    working = f"{ml_txt} mL ÷ 29.5735 = {exact:.3f} fl oz → {oz_txt} fl oz"
+    unit_ml = "mL" if not style or "mL" in style or "ml" not in style.lower() else re.search(r"ml", style, re.I).group(0)
+    upper = bool(style) and re.search(r"FL\.?\s?OZ", style) is not None
+    fl = "FL OZ" if upper or not style else re.search(r"fl\.?\s?oz\.?", style, re.I).group(0) if re.search(r"fl\.?\s?oz", style, re.I) else "fl oz"
+    if style and style.lower().find("ml") > style.lower().find("oz") >= 0:
+        stmt = f"{oz_txt} {fl} ({ml_txt} {unit_ml})"
+    else:
+        sep = " / " if "/" in style or not style else " "
+        stmt = f"{ml_txt} {unit_ml}{sep}{oz_txt} {fl}"
+    pre = re.match(r"^\s*(net\s*(?:contents|vol\.?|wt\.?)\s*:?\s*|℮\s*)", style or "", re.I)
+    return (pre.group(1) if pre else "") + stmt, working
+
+
 def _round1(x: float) -> str:
     s = f"{x:.1f}"
     return s[:-2] if s.endswith(".0") else s
