@@ -1,22 +1,23 @@
 """FastAPI backend for the BriefLine web app."""
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 
 import pymupdf
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .apply.engine import Applier, annotate
 from .brief.guidance import ask as ask_row, design_guidance
 from .export.brief import audit_json, brief_pdf, brief_xlsx
-from .ingest.sheet import write_sheet_updates
+from .ingest.convert import UploadError, to_pdf
+from .ingest.sheet import read_sheet, write_sheet_updates
 from .llm.client import LLMClient
 from .pipeline import Session
 from .verify import cv
@@ -35,12 +36,46 @@ SESSIONS: dict[str, dict] = {}
 LOCK = threading.Lock()
 
 
+RATE_PER_HOUR = int(os.getenv("BRIEFLINE_RATE_PER_HOUR", "20"))
+LIVE_PER_DAY = int(os.getenv("BRIEFLINE_LIVE_SESSIONS_PER_DAY", "80"))
+SESSION_TTL_H = float(os.getenv("BRIEFLINE_SESSION_TTL_HOURS", "8"))
+_hits: dict[str, list[float]] = {}
+_live_day = {"day": "", "n": 0}
+
+
 def _client(passcode: str | None) -> LLMClient:
     want = os.getenv("BRIEFLINE_PROVIDER", "mock").lower()
     need = os.getenv("BRIEFLINE_PASSCODE")
     if want != "mock" and need and passcode != need:
-        return LLMClient(provider="mock")  # public visitors get the recorded demo, never the paid API
+        return LLMClient(provider="mock")  # visitors without the passcode get the recorded demo
+    if want != "mock":
+        today = time.strftime("%Y-%m-%d")
+        if _live_day["day"] != today:
+            _live_day.update(day=today, n=0)
+        if _live_day["n"] >= LIVE_PER_DAY:
+            return LLMClient(provider="mock")  # protect the API budget; the UI says so
+        _live_day["n"] += 1
     return LLMClient(provider=want)
+
+
+def _rate_limit(ip: str):
+    now = time.time()
+    hits = [t for t in _hits.get(ip, []) if now - t < 3600]
+    if len(hits) >= RATE_PER_HOUR:
+        raise HTTPException(429, "Too many new revisions from this address in the last hour. Please try again later.")
+    hits.append(now)
+    _hits[ip] = hits
+
+
+def _cleanup():
+    cutoff = time.time() - SESSION_TTL_H * 3600
+    for d in RUNS.iterdir():
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+                SESSIONS.pop(d.name, None)
+        except OSError:
+            pass
 
 
 def _get(sid: str) -> dict:
@@ -67,7 +102,7 @@ def _state(st: dict) -> dict:
     rows = [_row_dict(r, st.get("guidance", {})) for r in b.rows]
     decided = sum(1 for r in b.rows if r.status != "pending")
     return {
-        "sid": st["sid"], "title": st["title"],
+        "sid": st["sid"], "title": st["title"], "input": st.get("input", {}),
         "provider": {"label": s.client.label, "provider": s.client.provider, "model": s.client.model},
         "artwork": {"width": art.width, "height": art.height, "panels": [p.model_dump() for p in art.panels],
                     "elements": [dict(e.model_dump(exclude={"lines"}), location=e.location, lines=len(e.lines))
@@ -98,33 +133,60 @@ def samples():
 
 
 @app.post("/api/session")
-def create(email: str = Form(...), artwork: UploadFile | None = File(None), sheet: UploadFile | None = File(None),
-           x_passcode: str | None = Header(None)):
+def create(request: Request, email: str = Form(...), artwork: UploadFile | None = File(None),
+           sheet: UploadFile | None = File(None), x_passcode: str | None = Header(None)):
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
+    _rate_limit(ip)
+    _cleanup()
+    email = (email or "").strip()
+    if len(email) < 10:
+        raise HTTPException(400, "Describe the change (at least a sentence), or paste the email from your product team.")
+    if len(email) > 8000:
+        raise HTTPException(400, "The change request is too long (8,000 characters max).")
     sid = uuid.uuid4().hex[:10]
     d = RUNS / sid
     d.mkdir(parents=True)
     art_path, sheet_path = d / "v1.pdf", d / "sheet.xlsx"
-    if artwork is not None and artwork.filename:
-        with open(art_path, "wb") as f:
-            shutil.copyfileobj(artwork.file, f)
-    else:
-        shutil.copy(SAMPLE_ART, art_path)
-    if sheet is not None and sheet.filename:
-        with open(sheet_path, "wb") as f:
-            shutil.copyfileobj(sheet.file, f)
-    elif artwork is None or not artwork.filename:
-        shutil.copy(SAMPLE_SHEET, sheet_path)
-    else:
-        sheet_path = None
+    info = {"kind": "pdf", "note": "", "sample": False}
     try:
-        pymupdf.open(art_path)
-    except Exception:
-        raise HTTPException(400, "The artwork file is not a readable PDF.")
+        if artwork is not None and artwork.filename:
+            info.update(to_pdf(artwork.file.read(), artwork.filename, art_path))
+        else:
+            shutil.copy(SAMPLE_ART, art_path)
+            info["sample"] = True
+        if sheet is not None and sheet.filename:
+            data = sheet.file.read()
+            if len(data) > 10 * 1024 * 1024:
+                raise UploadError("The content sheet is larger than 10 MB.")
+            sheet_path.write_bytes(data)
+            try:
+                read_sheet(str(sheet_path))
+            except Exception:
+                raise UploadError("The content sheet must be an .xlsx workbook.")
+        elif info["sample"]:
+            shutil.copy(SAMPLE_SHEET, sheet_path)
+        else:
+            sheet_path = None
+    except UploadError as e:
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(400, str(e))
     s = Session(str(art_path), str(sheet_path) if sheet_path else None, email, _client(x_passcode))
-    s.load().analyse()
-    st = {"sid": sid, "dir": d, "session": s, "title": _title(s)}
+    try:
+        s.load().analyse()
+    except RuntimeError as e:
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(400, str(e))
+    info["raster"] = s.art.raster
+    if s.art.raster:
+        info["note"] = (info["note"] + " " if info["note"] else "") + \
+            "Image artwork: text was read by OCR, edits are applied as patches and must be re-made in the native file."
+    if not [e for e in s.art.elements if not e.hidden]:
+        info["note"] = (info["note"] + " " if info["note"] else "") + "No readable text was found on the artwork."
+    st = {"sid": sid, "dir": d, "session": s, "title": _title(s), "input": info}
     with LOCK:
         SESSIONS[sid] = st
+        if len(SESSIONS) > 300:
+            SESSIONS.pop(next(iter(SESSIONS)))
     _guidance(st)
     return _state(st)
 
