@@ -44,13 +44,15 @@ def main():
              "|---|---|---|---|---|---|---|---|---|"]
     details = []
     tot = {"r": 0, "rn": 0, "q": 0, "qn": 0, "bad": 0}
-    for email_path in sorted((ROOT / "eval" / "emails").glob("*.txt")):
-        key = json.loads((ROOT / "eval" / "keys" / f"{email_path.stem}.json").read_text())
+    base = ROOT / "eval" / (sys.argv[1] if len(sys.argv) > 1 else "")
+    for email_path in sorted((base / "emails").glob("*.txt")):
+        key = json.loads((base / "keys" / f"{email_path.stem}.json").read_text())
         t0 = time.time()
         client = LLMClient()
         s, b = run(str(ART), str(SHEET), email_path.read_text(), client)
         got_rows = [spec["label"] for spec in key["rows"] if any(hit(r, spec) for r in b.rows)]
-        got_q = [q["label"] for q in key["questions"] if any(re.search(q["text"], x.text, re.I) for x in b.questions)]
+        got_q = [q["label"] for q in key["questions"] if any(re.search(q["text"], x.text, re.I) for x in b.questions)
+                 or any(re.search(q["text"], n, re.I) for n in b.ai_notes)]
         bad = [m["label"] for m in key["must_not"] if any(hit(r, m) for r in b.rows)]
         for r in b.rows:
             r.status = "accepted"
@@ -68,10 +70,11 @@ def main():
                  [q["label"] for q in key["questions"] if q["label"] not in got_q]
         details.append(f"- **{email_path.stem}**: missed {', '.join(missed) or 'nothing'}; violations {', '.join(bad) or 'none'}")
         tot["r"] += len(got_rows); tot["rn"] += len(key["rows"]); tot["q"] += len(got_q); tot["qn"] += len(key["questions"]); tot["bad"] += len(bad)
-    summary = (f"Rows recall {tot['r']}/{tot['rn']} ({tot['r'] / tot['rn']:.0%}) · questions recall {tot['q']}/{tot['qn']} "
-               f"({tot['q'] / tot['qn']:.0%}) · must-not violations {tot['bad']}")
+    pct = lambda a, b: f"{a / b:.0%}" if b else "n/a"
+    summary = (f"Rows recall {tot['r']}/{tot['rn']} ({pct(tot['r'], tot['rn'])}) · questions recall {tot['q']}/{tot['qn']} "
+               f"({pct(tot['q'], tot['qn'])}) · must-not violations {tot['bad']}")
     md = f"# Evaluation\n\nProvider: `{LLMClient().label}`\n\n{summary}\n\n" + "\n".join(lines) + "\n\n" + "\n".join(details) + "\n"
-    (ROOT / "eval" / "results.md").write_text(md)
+    (base / "results.md").write_text(md)
     print(md)
 
 

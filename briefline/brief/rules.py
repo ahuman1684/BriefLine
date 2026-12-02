@@ -420,6 +420,22 @@ class Builder:
             self.ask(f"where:{c.id}", "missing", f"Where should “{c.new_text}” go?",
                      [p.name for p in self.art.panels if p.row == "main"][:4], affects=[r.id])
             return
+        if (not el or score < 0.6) and c.new_text:
+            # the sender paraphrased the old text; the new copy names its statement ("Contains: ...", "Store ...")
+            kind = next((k for rx, k in ((r"^\s*contains\s*:", "allergen"), (r"^\s*ingredients?\s*:", "ingredients"),
+                                         (r"^\s*(store|keep)\b", "storage"), (r"^\s*dietary", "dietary"))
+                         if re.search(rx, c.new_text, re.I)), None)
+            target = next(iter(self.art.of_kind(kind)), None) if kind else None
+            if target:
+                r = self.row(element=KIND_LABEL.get(target.kind, "Text"), current=target.text, new=c.new_text,
+                             location=target.location, reason=f"Statement change requested. The email describes the old text as "
+                             f"“{c.old_text}”, so the target was matched by statement type; please confirm.",
+                             source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[target.id],
+                             apply_mode="replace_text", confidence="medium")
+                self.ask(f"copy_target:{c.id}", "confirm", f"Replace the whole {KIND_LABEL.get(target.kind, 'statement').lower()} "
+                         f"with “{c.new_text}”?", ["Yes, replace the whole statement", "No, only part of it (I'll edit the row)"],
+                         evidence=f"{target.location}: “{target.text[:90]}”", affects=[r.id])
+                return
         if not el or score < 0.6:
             self.ask(f"copy_notfound:{c.id}", "conflict",
                      f"The email quotes “{c.old_text}”, which is not on the artwork. Which text is meant?",

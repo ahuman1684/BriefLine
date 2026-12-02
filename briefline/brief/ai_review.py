@@ -42,6 +42,8 @@ def ai_impacts(changes: list[RequestedChange], art: Artwork, sheet: ContentSheet
         eid = str(it.get("element_id", ""))
         ok = eid in ids or (eid.startswith("sheet:") and eid[6:] in cells)
         dup = any(eid == c_eid and d.similarity(it.get("element", ""), c_el) > 0.8 for c_eid, c_el in covered)
+        if eid.startswith("sheet:"):  # content-sheet cells the rules already update
+            dup = dup or any(str(r.apply_params.get("ref", "")).endswith("!" + eid[6:]) for r in rule_rows)
         if not ok or dup:
             dropped += 1
             continue

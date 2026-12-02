@@ -1,6 +1,7 @@
-"""One LLM wrapper for three providers: mock (offline fixtures), DeepSeek and Claude.
+"""One LLM wrapper for mock (offline fixtures), DeepSeek, Claude, Groq and Gemini.
 
-DeepSeek exposes an Anthropic-compatible endpoint, so both live providers use the Anthropic SDK.
+DeepSeek exposes an Anthropic-compatible endpoint, so DeepSeek and Claude use the Anthropic SDK.
+Groq and Gemini are called through their OpenAI-compatible chat endpoints (standard library only).
 JSON comes back through a single tool per task with tool_choice "auto" (forced tool_choice is
 rejected by some models), and every response is cached on disk keyed by a hash of the request.
 """
@@ -26,8 +27,61 @@ PRICES = {
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-opus-5-5": (4.00, 20.00),
 }
-DEFAULT_MODELS = {"deepseek": "deepseek-flash", "anthropic": "claude-haiku-5-5", "mock": "mock"}
+DEFAULT_MODELS = {"deepseek": "deepseek-flash", "anthropic": "claude-haiku-5-5", "mock": "mock",
+                  "groq": "openai/gpt-oss-120b", "gemini": "gemini-3.5-flash-lite"}
 BASE_URLS = {"deepseek": "https://api.deepseek.com/anthropic", "anthropic": None}
+OPENAI_COMPAT = {"groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY"),
+                 "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY")}
+VISION_DEFAULT = {"gemini": "gemini-3.5-flash-lite", "deepseek": "deepseek-flash", "anthropic": "claude-haiku-5-5"}
+# Free-tier limits (requests per minute, requests per day) from the providers' consoles, Dec 2026.
+# Calls are spaced to stay under RPM; a per-day counter stops cleanly before RPD.
+RATE_LIMITS = {
+    "gemini-3.5-flash-lite": (15, 500), "gemini-3.1-flash-lite": (15, 500), "gemini-3.8-flash": (5, 20),
+    "gemini-flash-latest": (5, 20), "gemini-3.6-flash": (5, 20),
+    "openai/gpt-oss-120b": (30, 1000), "openai/gpt-oss-20b": (30, 1000), "qwen/qwen3.8-27b": (30, 1000),
+}
+_RL_LOCK = __import__("threading").Lock()
+_LAST_CALL: dict[str, float] = {}
+
+
+def _rate_gate(model: str):
+    """Block until this model may be called again; raise if today's free-tier quota is used up."""
+    rpm, rpd = RATE_LIMITS.get(model, (10, 10_000))
+    day_file = ROOT / ".cache" / "rate_usage.json"
+    with _RL_LOCK:
+        today = time.strftime("%Y-%m-%d")
+        try:
+            usage = json.loads(day_file.read_text())
+        except Exception:
+            usage = {}
+        if usage.get("day") != today:
+            usage = {"day": today}
+        used = usage.get(model, 0)
+        if used >= rpd:
+            raise LLMError(f"daily free-tier quota for {model} reached ({rpd} requests)")
+        gap = 60.0 / rpm * 1.1
+        wait = _LAST_CALL.get(model, 0) + gap - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_CALL[model] = time.time()
+        usage[model] = used + 1
+        day_file.parent.mkdir(parents=True, exist_ok=True)
+        day_file.write_text(json.dumps(usage))
+
+
+def _load_dotenv():
+    """Read KEY=VALUE lines from .env into the environment (never overrides what is already set)."""
+    path = ROOT / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            if k.strip() and v.strip() and k.strip() not in os.environ:
+                os.environ[k.strip()] = v.strip()
+
+
+_load_dotenv()
 
 
 class LLMError(RuntimeError):
@@ -65,8 +119,8 @@ class LLMClient:
     log: list = field(default_factory=list)
 
     def __post_init__(self):
-        if self.provider not in ("mock", "deepseek", "anthropic"):
-            raise LLMError(f"Unknown provider {self.provider!r}; use mock, deepseek or anthropic")
+        if self.provider not in DEFAULT_MODELS:
+            raise LLMError(f"Unknown provider {self.provider!r}; use one of {', '.join(DEFAULT_MODELS)}")
         self.model = self.model or os.getenv("BRIEFLINE_MODEL") or DEFAULT_MODELS[self.provider]
         self.reasoning_model = self.reasoning_model or os.getenv("BRIEFLINE_REASONING_MODEL") or self.model
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -148,7 +202,69 @@ class LLMClient:
                     max_retries=2, timeout=120.0)
         return self._client
 
+    def _openai_compat(self, task, model, system, user, tool, images, reasoning) -> LLMResult:
+        """Groq / Gemini via the OpenAI chat-completions shape, with retries for free-tier rate limits."""
+        import urllib.error
+        import urllib.request
+        url, key_name = OPENAI_COMPAT[self.provider]
+        key = os.getenv(key_name)
+        if not key:
+            raise LLMError(f"{key_name} is not set")
+        content: list = [{"type": "text", "text": user + f"\n\nReturn your answer by calling the `{tool['name']}` function."}]
+        for img in images or []:
+            content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(img).decode()}})
+        body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+                "tools": [{"type": "function", "function": {"name": tool["name"], "description": tool.get("description", ""),
+                                                            "parameters": tool["input_schema"]}}],
+                "tool_choice": "required", "temperature": 0}
+        if self.provider == "groq":
+            body["reasoning_effort"] = "medium" if reasoning else "low"
+        data = json.dumps(body).encode()
+        last = ""
+        for attempt in range(4):
+            _rate_gate(model)
+            req = urllib.request.Request(url, data=data, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                                                  "User-Agent": "briefline/1.0"})
+            try:
+                resp = json.load(urllib.request.urlopen(req, timeout=90))
+                break
+            except urllib.error.HTTPError as e:
+                last = f"{e.code}: {e.read()[:300].decode(errors='ignore')}"
+                if e.code in (429, 500, 502, 503, 504):
+                    m = re.search(r'retry(?:Delay|-after)"?\s*[:=]\s*"?(\d+(?:\.\d+)?)', last, re.I)
+                    wait = float(e.headers.get("retry-after") or (m.group(1) if m else 0)) or min(20, 4 * 2 ** attempt)
+                    if wait > 45 or "per day" in last.lower() or "PerDay" in last:
+                        raise LLMError(f"rate limited ({last[:160]})") from e
+                    time.sleep(wait)
+                    continue
+                raise LLMError(f"API error {last}") from e
+            except (urllib.error.URLError, TimeoutError) as e:
+                last = str(e)
+                time.sleep(3)
+        else:
+            raise LLMError(f"gave up after retries ({last})")
+        msg = resp["choices"][0]["message"]
+        data_out = None
+        for tc in msg.get("tool_calls") or []:
+            if tc["function"]["name"] == tool["name"]:
+                data_out = json.loads(tc["function"]["arguments"] or "{}")
+                break
+        if data_out is None:
+            m = re.search(r"\{.*\}", msg.get("content") or "", re.S)
+            if not m:
+                raise LLMError("no tool call and no JSON in the reply")
+            data_out = json.loads(m.group(0))
+        u = resp.get("usage") or {}
+        return LLMResult(data=data_out, provider=self.provider, model=model, task=task,
+                         input_tokens=u.get("prompt_tokens", 0), output_tokens=u.get("completion_tokens", 0),
+                         cost_usd=0.0, note="free tier")
+
     def _live(self, task, model, system, user, tool, images, reasoning) -> LLMResult:
+        if self.provider in OPENAI_COMPAT:
+            if self.calls >= self.max_calls:
+                raise LLMError(f"live-call cap reached ({self.max_calls}) for this session")
+            self.calls += 1
+            return self._openai_compat(task, model, system, user, tool, images, reasoning)
         import anthropic
         if self.calls >= self.max_calls:
             raise LLMError(f"live-call cap reached ({self.max_calls}) for this session")

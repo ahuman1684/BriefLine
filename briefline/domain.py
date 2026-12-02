@@ -126,8 +126,9 @@ def match_item(items: list[str], old: str) -> tuple[int, float, list[int]]:
             scores.append(0.0)
             continue
         overlap = len(want & have) / len(want | have)
+        contain = len(want & have) / len(want)  # every word the sender used appears in the item ("oil")
         fuzzy = SequenceMatcher(None, old.lower(), it.lower()).ratio()
-        scores.append(0.75 * overlap + 0.25 * fuzzy)
+        scores.append(0.45 * overlap + 0.35 * contain + 0.2 * fuzzy)
     if not scores:
         return -1, 0.0, []
     best = max(range(len(scores)), key=lambda i: scores[i])

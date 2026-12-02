@@ -1,0 +1,6 @@
+{"rows": [
+  {"label": "Oat flakes 72%", "element": "Ingredient list", "new": "72%"},
+  {"label": "Storage wording", "element": "Storage", "new": "away from sunlight"}
+ ],
+ "questions": [],
+ "must_not": [{"label": "Pack size untouched", "element": "^Net weight$"}]}

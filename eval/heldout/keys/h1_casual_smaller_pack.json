@@ -1,0 +1,8 @@
+{"rows": [
+  {"label": "Net weight 400 g in US units", "element": "^Net weight$", "new": "14\\.1 OZ.*400g"},
+  {"label": "Servings per container", "element": "Servings", "new": "4\\.5"},
+  {"label": "Allergen statement replaced", "element": "Allergen", "new": "Contains: Almonds, Pecans, Walnuts"},
+  {"label": "New GTIN needed", "element": "Barcode"}
+ ],
+ "questions": [{"label": "Barcode not mentioned", "text": "GTIN"}],
+ "must_not": [{"label": "No carton-size alarm for a smaller pack", "element": "Carton"}]}

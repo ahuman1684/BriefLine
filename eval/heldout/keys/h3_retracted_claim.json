@@ -1,0 +1,6 @@
+{"rows": [
+  {"label": "GMO FREE badge removed", "element": "Claim badge", "current": "GMO FREE", "new": "remove"},
+  {"label": "OVEN BAKED to SLOW BAKED", "element": "Claim badge", "new": "SLOW BAKED"}
+ ],
+ "questions": [],
+ "must_not": [{"label": "Retracted HIGH PROTEIN claim not added", "new": "HIGH PROTEIN"}]}

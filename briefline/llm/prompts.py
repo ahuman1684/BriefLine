@@ -7,11 +7,16 @@ EXTRACT_SYSTEM = """You read change requests for consumer packaging artwork and 
 
 Rules:
 - One item per requested change. Only what the sender asks for; do not add side effects.
+- Recipe or product facts the email states are changes too, even when given as a reason
+  ("because we are adding milk chocolate chips" means an ingredient_add).
 - type: one of """ + ", ".join(CHANGE_TYPES) + """.
 - old_text: the current value or wording the sender refers to, as they wrote it (empty if none).
 - new_text: the new value or wording exactly as written, keeping capitalisation and punctuation.
   For a removal, leave it empty. For "leave it empty / TBC", write "" and explain in details.
 - quote: copy, verbatim, the sentence or clause of the email that asks for this change.
+- If the email removes a line AND gives the copy that replaces it, return ONE copy_replace (old_text = the removed
+  line, new_text = the replacement), not a removal plus an addition.
+- For ingredients, old_text is the ingredient as the sender names it (e.g. "oil", "honey").
 - details: anything else the designer needs from the email for this change (timing, who supplies it).
 - ambiguities: information a designer would need but the email does not give (e.g. a missing percentage).
 Never invent values."""

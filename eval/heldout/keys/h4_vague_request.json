@@ -1,0 +1,3 @@
+{"rows": [],
+ "questions": [{"label": "Asks for the tagline wording", "text": "tagline|wording|copy|which text|where should"}],
+ "must_not": [{"label": "No invented tagline applied", "element": "tagline", "new": "^(?!.*(TBC|confirm|to be|\\?)).{8,}$"}]}

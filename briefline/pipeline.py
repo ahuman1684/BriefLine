@@ -34,7 +34,7 @@ class Session:
     def load(self, use_vision: bool = True):
         self.art = read_artwork(self.artwork_path)
         self.sheet = read_sheet(self.sheet_path) if self.sheet_path else None
-        if use_vision:
+        if use_vision and self.client.provider != "groq":  # Groq's free tier has no image models
             png = render_png(self.artwork_path, dpi=VISION_DPI)
             marks = locate_marks(self.art, self.sheet, self.client, png, VISION_DPI)
             for i, m in enumerate(marks, 1):

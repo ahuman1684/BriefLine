@@ -1,0 +1,6 @@
+{"rows": [
+  {"label": "Sodium 40mg", "element": "Nutrition|Sodium|Other", "new": "40\\s?mg"},
+  {"label": "Total fat 12g", "element": "Nutrition|Fat|Other", "new": "12\\s?g"}
+ ],
+ "questions": [],
+ "must_not": [{"label": "Pack size untouched", "element": "^Net weight$"}]}

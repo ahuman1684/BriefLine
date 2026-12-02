@@ -33,14 +33,14 @@ def heuristic_extract(email: str) -> dict:
             m = None if used else re.search(r"(?:change|update|move)\s+(?:the\s+)?(?:[\w ]+?\s+)?from\s+(.+?)\s+to\s+(.+?)(?:[.;,](?!\d)|\s+and\s|$)", pre, re.I)
             if m:
                 changes.append({"type": "copy_replace", "old_text": m.group(1).strip(), "new_text": m.group(2).strip(), "quote": s, "details": ""})
-            continue
-        if len(quotes) == 1 and re.search(r"\b(remove|delete|drop|take off|take out)\b", low):
+            used = True
+        elif len(quotes) == 1 and re.search(r"\b(remove|delete|drop|take off|take out)\b", low):
             changes.append({"type": "copy_remove", "old_text": quotes[0], "new_text": "", "quote": s, "details": ""})
-            continue
-        if len(quotes) == 1 and re.search(r"\badd\b", low):
+            used = True
+        elif len(quotes) == 1 and re.search(r"\badd\b", low):
             changes.append({"type": "copy_add", "old_text": "", "new_text": quotes[0], "quote": s, "details": ""})
-            continue
-        for m in re.finditer(r"replac\w*\s+(?:the\s+)?([a-z][a-z \-]+?)\s+with\s+([a-z][a-z \-]+?)(?=[,.;]|$|\s+and\s)", low):
+            used = True
+        for m in ([] if quotes else re.finditer(r"replac\w*\s+(?:the\s+)?([a-z][a-z \-]+?)\s+with\s+([a-z][a-z \-]+?)(?=[,.;]|$|\s+and\s)", low)):
             changes.append({"type": "ingredient_replace", "old_text": m.group(1).strip(), "new_text": m.group(2).strip(), "quote": s, "details": ""})
             used = True
         m = re.search(r"(?:the\s+)?([a-z]+)\s+is now\s+([a-z ]+?)(?:\s+only)?(?=[,.;]|$|\s+and\s)", low)
@@ -67,6 +67,26 @@ def heuristic_extract(email: str) -> dict:
     return {"changes": changes, "ambiguities": [] if changes else ["No specific change could be read from the request."]}
 
 
+def _merge_remove_add(changes: list[dict]) -> list[dict]:
+    """Some models split "remove X, replacing it with Y" into a removal and an addition. Join them when they
+    come from the same sentence, so the designer gets one replacement in place."""
+    out, used = [], set()
+    for i, a in enumerate(changes):
+        if i in used:
+            continue
+        if a.get("type") == "copy_remove":
+            for j, b in enumerate(changes):
+                if j != i and j not in used and b.get("type") == "copy_add" and (
+                        norm(b.get("quote", ""))[:60] in norm(a.get("quote", "")) or norm(a.get("quote", ""))[:60] in norm(b.get("quote", ""))
+                        or norm(a.get("quote", "")) == norm(b.get("quote", ""))):
+                    a = dict(a, type="copy_replace", new_text=b.get("new_text", ""),
+                             quote=a.get("quote") if len(a.get("quote", "")) >= len(b.get("quote", "")) else b.get("quote"))
+                    used.add(j)
+                    break
+        out.append(a)
+    return out
+
+
 def verify_quote(quote: str, email: str) -> bool:
     q, e = norm(quote), norm(email)
     if not q:
@@ -88,10 +108,25 @@ def verify_quote(quote: str, email: str) -> bool:
 def extract_changes(email: str, client: LLMClient) -> tuple[list[RequestedChange], list[str]]:
     res = client.run("extract_changes", EXTRACT_SYSTEM, f"Email from the product team:\n\n{email.strip()}",
                      EXTRACT_TOOL, mock_key=mock_key_for(email), fallback=lambda: heuristic_extract(email))
+    raw = _merge_remove_add(list(res.data.get("changes", [])))
+    # Backstop: recipe and pack-size facts found by the rule parser but missed by the model are added
+    # (models differ on whether "because we are adding X" counts as a change; the pack must change either way).
+    if client.provider != "mock":
+        def covered(h):
+            return any(d.get("type", "").startswith(h["type"].split("_")[0]) and
+                       norm(h.get("new_text", "")) and norm(h["new_text"]) in norm(d.get("new_text", "") + " " + d.get("quote", ""))
+                       for d in raw)
+        for h in heuristic_extract(email)["changes"]:
+            if h["type"] in ("ingredient_add", "ingredient_replace", "ingredient_remove", "net_quantity") and not covered(h):
+                raw.append(dict(h, details=(h.get("details") or "") + " (added by the rule backstop)", source="backstop"))
+    for c in raw:  # "change X to nothing" is a removal, whatever type the model picked
+        if c.get("type") in ("copy_replace", "claim_change", "other") and c.get("old_text") and not (c.get("new_text") or "").strip():
+            c["type"] = "copy_remove"
     out: list[RequestedChange] = []
-    for i, c in enumerate(res.data.get("changes", []), 1):
+    for i, c in enumerate(raw, 1):
         try:
-            rc = RequestedChange(id=f"C{i}", **{k: c.get(k, "") for k in ("type", "old_text", "new_text", "quote", "details")})
+            rc = RequestedChange(id=f"C{i}", source=c.get("source", "email"),
+                                 **{k: c.get(k, "") for k in ("type", "old_text", "new_text", "quote", "details")})
         except Exception:
             continue
         rc.quote_verified = verify_quote(rc.quote, email)
