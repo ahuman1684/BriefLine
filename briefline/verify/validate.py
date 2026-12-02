@@ -146,8 +146,89 @@ def sheet_after(sheet: ContentSheet | None, rows: list[BriefRow]) -> ContentShee
     return s2
 
 
+def approved_findings(pdf: str, art: Artwork, approved_xlsx: str | None) -> list[Finding]:
+    """Artwork vs the approved content workbook (when the uploaded sheet is one), located on the artwork."""
+    from ..checks.content_match import is_approved_workbook, validate_files
+    if not approved_xlsx or not is_approved_workbook(approved_xlsx):
+        return []
+    res = validate_files(pdf, approved_xlsx)
+    out = []
+    label = {"MATCH_PRODUCT_NAME": "product name", "MATCH_NET_QUANTITY": "net quantity", "MATCH_BARCODE": "barcode",
+             "MATCH_INGREDIENT_LIST": "ingredient list", "MATCH_ALLERGEN_DECLARATION": "allergen statement",
+             "MATCH_NUTRITION_VALUE": "nutrition value", "MATCH_NUTRIENT_SET": "nutrient", "MATCH_SERVING_SIZE": "serving size",
+             "MATCH_APPROVED_CLAIMS": "claims", "MATCH_STORAGE_INSTRUCTIONS": "storage instructions",
+             "OCR_CONFIDENCE_REVIEW": "unreadable text"}
+    for f in res["findings"]:
+        def fmt(v):
+            if isinstance(v, list):
+                return ", ".join(map(str, v))
+            if isinstance(v, dict):
+                return f"{v.get('name')} {v.get('amount')} {v.get('unit')}"
+            return "(missing)" if v in (None, "") else str(v)
+        exp, obs = fmt(f["expected"]), fmt(f["observed"])
+        if f["rule_id"] == "MATCH_APPROVED_CLAIMS":
+            e_set = set(f["expected"] or []); o_set = set(f["observed"] or [])
+            msg = "; ".join(x for x in [f"not approved: {', '.join(sorted(o_set - e_set))}" if o_set - e_set else "",
+                                        f"missing: {', '.join(sorted(e_set - o_set))}" if e_set - o_set else ""] if x)
+        elif f["rule_id"] == "MATCH_INGREDIENT_LIST":
+            e_set = set(f["expected"] or []); o_set = set(f["observed"] or [])
+            msg = "; ".join(x for x in [f"missing: {', '.join(sorted(e_set - o_set))}" if e_set - o_set else "",
+                                        f"not approved: {', '.join(sorted(o_set - e_set))}" if o_set - e_set else ""] if x)
+        elif f["rule_id"] == "OCR_CONFIDENCE_REVIEW":
+            msg = f"“{obs}” cannot be read with confidence (approved: “{exp}”). A person must check the artwork"
+        else:
+            msg = f"artwork shows “{obs}”, approved content says “{exp}”"
+        needle = obs if isinstance(f["observed"], str) and f["observed"] else exp
+        el = next((e for e in art.elements if not e.hidden and needle and needle.lower()[:30] in e.text.lower()), None)
+        if el is None:  # nothing printed to point at: anchor to the section where it belongs
+            anchors = {"claims": ("claim",), "ingredients": ("ingredients",), "allergens": ("contains", "ingredients"),
+                       "nutrition": ("nutrition facts",), "storage_instructions": ("storage",), "product": ("product:",)}
+            for word in anchors.get(f["field_path"].split(".")[0], ()):
+                el = next((e for e in art.elements if not e.hidden and word in e.text.lower()), None)
+                if el:
+                    break
+        name = label.get(f["rule_id"], f["rule_id"])
+        if f["field_path"].startswith("nutrition.") and f["field_path"] not in ("nutrition.serving_size",):
+            name = f"{name} ({f['field_path'].split('.', 1)[1]})"
+        out.append(Finding(id=f"A{len(out) + 1}", check=f"Approved content: {name}",
+                           status="review" if f["predicted_status"] == "REVIEW" else "fail",
+                           message=f"{name.capitalize()}: {msg}", expected=exp, found=obs,
+                           evidence=f"Field {f['field_path']} · rule {f['rule_id']}", cite="Approved content sheet",
+                           element_ids=[el.id] if el else []))
+    if not out:
+        out.append(Finding(id="A0", check="Approved content", status="pass",
+                           message="Every approved field matches the artwork", cite="Approved content sheet"))
+    return out
+
+
+def _verdict(blockers, warnings, all_f) -> Verdict:
+    status = "blocked" if blockers else ("warnings" if warnings else "ready")
+    headline = {"blocked": "Not ready to print", "warnings": "Ready, with items a person must sign off",
+                "ready": "Ready to print"}[status]
+    return Verdict(status=status, headline=headline, blockers=blockers, warnings=warnings,
+                   passed=sum(f.status == "pass" for f in all_f), failed=sum(f.status == "fail" for f in all_f),
+                   review=sum(f.status == "review" for f in all_f))
+
+
+def validate_only(pdf: str, art: Artwork, sheet: ContentSheet | None, approved_xlsx: str | None) -> Report:
+    """Launch check of an artwork as it is (no revision): rules, CV checks and approved-content match."""
+    found = run_checks(art, sheet if not (approved_xlsx and approved_xlsx.endswith(".xlsx") and _is_wb(approved_xlsx)) else None)
+    found += approved_findings(pdf, art, approved_xlsx)
+    cvf, barcode = cv_checks(pdf, art, None)
+    allf = found + cvf
+    blockers = [f"{f.check}: {f.message}" for f in allf if f.status == "fail"]
+    warnings = [f"{f.check}: {f.message}" for f in allf if f.status == "review"]
+    return Report(rows=[], diff=[], cv=cvf, before=found, after=found, resolved=[], new_issues=[],
+                  verdict=_verdict(blockers, warnings, allf), barcode=barcode)
+
+
+def _is_wb(path: str) -> bool:
+    from ..checks.content_match import is_approved_workbook
+    return is_approved_workbook(path)
+
+
 def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[ApplyResult],
-           sheet: ContentSheet | None) -> tuple[Report, Artwork]:
+           sheet: ContentSheet | None, approved_xlsx: str | None = None) -> tuple[Report, Artwork]:
     art2 = read_artwork(v2, ocr="force" if art1.raster else "auto")  # raster: verify what is actually visible
     res = {r.row_id: r for r in results}
     text2 = " ".join(d.norm(e.text) for e in art2.elements if not e.hidden)
@@ -246,6 +327,9 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
     s2 = sheet_after(sheet, rows)
     before = run_checks(art1, sheet)
     after = run_checks(art2, s2)
+    if approved_xlsx:  # the approved workbook as updated by the accepted content-sheet rows
+        before += approved_findings(v1, art1, approved_xlsx[0])
+        after += approved_findings(v2, art2, approved_xlsx[1])
     changed = {e.id for e in art2.elements if any(
         ar.rect and pymupdf.Rect(ar.rect).intersects(pymupdf.Rect(e.bbox)) for ar in results)}
     cv_after, barcode = cv_checks(v2, art2, None)
@@ -274,12 +358,6 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
             blockers.append(f"{f_.check}: {f_.message}")
         elif f_.status == "review":
             warnings.append(f"{f_.check}: {f_.message}")
-    all_f = after + cv_after
-    status = "blocked" if blockers else ("warnings" if warnings else "ready")
-    headline = {"blocked": "Not ready to print", "warnings": "Ready, with items a person must sign off",
-                "ready": "Ready to print"}[status]
-    verdict = Verdict(status=status, headline=headline, blockers=blockers, warnings=warnings,
-                      passed=sum(f.status == "pass" for f in all_f), failed=sum(f.status == "fail" for f in all_f),
-                      review=sum(f.status == "review" for f in all_f))
+    verdict = _verdict(blockers, warnings, after + cv_after)
     return Report(rows=checks, diff=diff, cv=cv_after, before=before, after=after, resolved=resolved,
                   new_issues=new_issues, verdict=verdict, barcode=barcode), art2

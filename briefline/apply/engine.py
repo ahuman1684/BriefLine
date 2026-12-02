@@ -610,3 +610,32 @@ def annotate(pdf_in: str, pdf_out: str, rows: list[BriefRow], art: Artwork, resu
         ft.update()
     doc.save(pdf_out, garbage=3, deflate=True)
     return n
+
+
+def annotate_findings(pdf_in: str, pdf_out: str, findings, art: Artwork) -> int:
+    """Numbered review marks for launch-check findings (fail = red, review = amber)."""
+    doc = pymupdf.open(pdf_in)
+    page = doc[0]
+    n = 0
+    for f in findings:
+        if f.status == "pass":
+            continue
+        boxes = [art.by_id(e).bbox for e in f.element_ids if art.by_id(e)]
+        if not boxes:
+            continue
+        rect = pymupdf.Rect(boxes[0])
+        for b in boxes[1:]:
+            rect |= pymupdf.Rect(b)
+        n += 1
+        color = (0.86, 0.15, 0.15) if f.status == "fail" else (0.85, 0.5, 0.0)
+        a = page.add_rect_annot(rect + (-3, -3, 3, 3))
+        a.set_colors(stroke=color)
+        a.set_border(width=1.1)
+        a.set_info(title=f"BriefLine {n}", content=f"{f.check}\n{f.message}\n{f.cite}")
+        a.update()
+        tag = pymupdf.Rect(rect.x0 - 4, rect.y0 - 14, rect.x0 + 12, rect.y0 - 3)
+        ft = page.add_freetext_annot(tag, str(n), fontsize=7, fontname="Helv", text_color=(1, 1, 1), fill_color=color,
+                                     align=pymupdf.TEXT_ALIGN_CENTER)
+        ft.update()
+    doc.save(pdf_out, garbage=3, deflate=True)
+    return n

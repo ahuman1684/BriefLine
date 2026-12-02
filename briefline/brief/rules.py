@@ -200,6 +200,16 @@ class Builder:
         if old_num:
             self.sheet_rows(rf"\b{old_num}\s?(g|G)\b", lambda m: f"{new_num}{m.group(1)}",
                             "Keep the product record in sync with the new pack size.", "email", c.quote, c.id)
+        if self.sheet:  # fields named as the net quantity follow the new value even when their old value differs
+            done = {r.apply_params.get("ref") for r in self.rows}
+            for f in self.sheet.fields:
+                if re.search(r"net.?(quantity|weight|contents)|package size", f.label, re.I) and \
+                        f"{f.sheet}!{f.cell}" not in done and d.parse_grams(f.value) and abs(d.parse_grams(f.value) - new_g) > 0.5:
+                    val = f"{d._round1(new_g)} g"
+                    self.row(element=f"Content sheet: {f.label}", current=f.value, new=val, location=f"Content sheet, cell {f.cell}",
+                             reason="The approved net quantity must match the new pack.", source_kind="email", source_ref=c.quote,
+                             origin="knock_on", rule_id="SHEET-SYNC", change_id=c.id, apply_mode="sheet_only",
+                             apply_params={"ref": f"{f.sheet}!{f.cell}", "value": val})
         if self.sheet and nfp and ss:
             f = self.sheet.get("Number of Servings per Package")
             if f:

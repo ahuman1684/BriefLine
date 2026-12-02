@@ -1,6 +1,6 @@
 {
   "records": 500,
-  "seconds": 2.3,
+  "seconds": 2.1,
   "train_status_accuracy": 1.0,
   "train_precision": 1.0,
   "train_recall": 0.9979,

@@ -67,10 +67,15 @@ def read_approved(path: str) -> dict:
 # ----------------------------------------------------------------------------------- artwork
 
 def artwork_lines(path: str) -> list[tuple[int, str]]:
+    import json
     doc = pymupdf.open(path)
     out = []
-    for i, page in enumerate(doc):
-        text = page.get_text("text", sort=True)
+    kw = doc.metadata.get("keywords") or ""
+    regions = [(0, pymupdf.Rect(r)) for r in json.loads(kw.split(":", 1)[1])] if kw.startswith("briefline-impose:") \
+        else [(i, None) for i in range(len(doc))]
+    for i, (pno, clip) in enumerate(regions):
+        page = doc[pno]
+        text = page.get_text("text", sort=True, clip=clip) if clip is not None else page.get_text("text", sort=True)
         if len(text.strip()) < 20:  # image page: OCR it
             try:
                 tp = page.get_textpage_ocr(language="eng", dpi=300, full=True)

@@ -118,9 +118,15 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
                evidence=f"{e.location}; drawn before an opaque shape that covers it", element_ids=[e.id])
     prod = next(iter(art.of_kind("producer")), None)
     if prod:
-        has_addr = bool(re.search(r"\b[A-Z]{2}\s*\d{5}\b", prod.text))
+        text = prod.text
+        if len(text) < 30:  # a heading such as "MANUFACTURED FOR": the address is the block below it
+            below = sorted((e for e in art.elements if e.panel == prod.panel and not e.hidden and e.bbox[1] >= prod.bbox[3] - 1
+                            and e.bbox[0] < prod.bbox[2] and e.bbox[2] > prod.bbox[0]), key=lambda e: e.bbox[1])
+            if below and below[0].bbox[1] - prod.bbox[3] < 30:
+                text += " " + below[0].text
+        has_addr = bool(re.search(r"\b[A-Z]{2}\s*\d{5}\b", text))
         _f(F, "Manufacturer address", "pass" if has_addr else "fail",
-           "Name and place of business present" if has_addr else f"“{prod.text}” has no city, state and ZIP code",
+           "Name and place of business present" if has_addr else f"“{text[:60]}” has no city, state and ZIP code",
            cite="21 CFR 101.5", element_ids=[prod.id])
     org = [e for e in art.elements if not e.hidden and "organic" in e.text.lower()]
     if org and not any("certified organic by" in e.text.lower() for e in art.elements):

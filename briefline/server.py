@@ -13,15 +13,15 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadF
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .apply.engine import Applier, annotate
+from .apply.engine import Applier, annotate, annotate_findings
 from .brief.guidance import ask as ask_row, design_guidance
-from .export.brief import audit_json, brief_pdf, brief_xlsx
+from .export.brief import audit_json, brief_pdf, brief_xlsx, validation_pdf
 from .ingest.convert import UploadError, to_pdf
 from .ingest.sheet import read_sheet, write_sheet_updates
 from .llm.client import LLMClient
 from .pipeline import Session
 from .verify import cv
-from .verify.validate import verify
+from .verify.validate import validate_only, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs"
@@ -29,6 +29,7 @@ RUNS.mkdir(exist_ok=True)
 SAMPLE_ART = ROOT / "samples" / "DancingFish_BerryCrunch_480g_US_Carton.pdf"
 SAMPLE_SHEET = ROOT / "samples" / "DancingFish_BerryCrunch_US_Content_Sheet.xlsx"
 EMAILS = ROOT / "eval" / "emails"
+BENCH = ROOT / "samples" / "benchmark"
 WEB = ROOT / "web"
 
 app = FastAPI(title="BriefLine")
@@ -102,7 +103,7 @@ def _state(st: dict) -> dict:
     rows = [_row_dict(r, st.get("guidance", {})) for r in b.rows]
     decided = sum(1 for r in b.rows if r.status != "pending")
     return {
-        "sid": st["sid"], "title": st["title"], "input": st.get("input", {}),
+        "sid": st["sid"], "title": st["title"], "input": st.get("input", {}), "mode": st.get("mode", "revise"),
         "provider": {"label": s.client.label, "provider": s.client.provider, "model": s.client.model},
         "artwork": {"width": art.width, "height": art.height, "panels": [p.model_dump() for p in art.panels],
                     "elements": [dict(e.model_dump(exclude={"lines"}), location=e.location, lines=len(e.lines))
@@ -132,14 +133,23 @@ def samples():
     return out
 
 
+@app.get("/api/sample-products")
+def sample_products():
+    import json
+    idx = BENCH / "index.json"
+    return json.loads(idx.read_text()) if idx.exists() else []
+
+
 @app.post("/api/session")
-def create(request: Request, email: str = Form(...), artwork: UploadFile | None = File(None),
-           sheet: UploadFile | None = File(None), x_passcode: str | None = Header(None)):
+def create(request: Request, email: str = Form(""), artwork: UploadFile | None = File(None),
+           sheet: UploadFile | None = File(None), mode: str = Form("revise"), sample_product: str = Form(""),
+           x_passcode: str | None = Header(None)):
     ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
     _rate_limit(ip)
     _cleanup()
     email = (email or "").strip()
-    if len(email) < 10:
+    mode = "validate" if mode == "validate" else "revise"
+    if mode == "revise" and len(email) < 10:
         raise HTTPException(400, "Describe the change (at least a sentence), or paste the email from your product team.")
     if len(email) > 8000:
         raise HTTPException(400, "The change request is too long (8,000 characters max).")
@@ -149,12 +159,20 @@ def create(request: Request, email: str = Form(...), artwork: UploadFile | None 
     art_path, sheet_path = d / "v1.pdf", d / "sheet.xlsx"
     info = {"kind": "pdf", "note": "", "sample": False}
     try:
-        if artwork is not None and artwork.filename:
+        bench = sample_product if sample_product and (BENCH / f"{sample_product}.pdf").exists() and \
+            sample_product.replace("-", "").isalnum() else ""
+        if bench:
+            info.update(to_pdf((BENCH / f"{bench}.pdf").read_bytes(), f"{bench}.pdf", art_path))
+            shutil.copy(BENCH / f"{bench}.xlsx", sheet_path)
+            info["sample"] = bench
+        elif artwork is not None and artwork.filename:
             info.update(to_pdf(artwork.file.read(), artwork.filename, art_path))
         else:
             shutil.copy(SAMPLE_ART, art_path)
             info["sample"] = True
-        if sheet is not None and sheet.filename:
+        if bench:
+            pass
+        elif sheet is not None and sheet.filename:
             data = sheet.file.read()
             if len(data) > 10 * 1024 * 1024:
                 raise UploadError("The content sheet is larger than 10 MB.")
@@ -163,7 +181,7 @@ def create(request: Request, email: str = Form(...), artwork: UploadFile | None 
                 read_sheet(str(sheet_path))
             except Exception:
                 raise UploadError("The content sheet must be an .xlsx workbook.")
-        elif info["sample"]:
+        elif info["sample"] is True:
             shutil.copy(SAMPLE_SHEET, sheet_path)
         else:
             sheet_path = None
@@ -172,7 +190,9 @@ def create(request: Request, email: str = Form(...), artwork: UploadFile | None 
         raise HTTPException(400, str(e))
     s = Session(str(art_path), str(sheet_path) if sheet_path else None, email, _client(x_passcode))
     try:
-        s.load().analyse()
+        s.load()
+        if mode == "revise":
+            s.analyse()
     except RuntimeError as e:
         shutil.rmtree(d, ignore_errors=True)
         raise HTTPException(400, str(e))
@@ -182,19 +202,44 @@ def create(request: Request, email: str = Form(...), artwork: UploadFile | None 
             "Image artwork: text was read by OCR, edits are applied as patches and must be re-made in the native file."
     if not [e for e in s.art.elements if not e.hidden]:
         info["note"] = (info["note"] + " " if info["note"] else "") + "No readable text was found on the artwork."
-    st = {"sid": sid, "dir": d, "session": s, "title": _title(s), "input": info}
+    st = {"sid": sid, "dir": d, "session": s, "title": _title(s), "input": info, "mode": mode}
     with LOCK:
         SESSIONS[sid] = st
         if len(SESSIONS) > 300:
             SESSIONS.pop(next(iter(SESSIONS)))
-    _guidance(st)
+    if mode == "validate":
+        _validate(st)
+    else:
+        _guidance(st)
     return _state(st)
 
 
+def _validate(st: dict):
+    s: Session = st["session"]
+    d: Path = st["dir"]
+    rep = validate_only(s.artwork_path, s.art, s.sheet, s.sheet_path)
+    n = annotate_findings(s.artwork_path, str(d / "proof_marked.pdf"), rep.after + rep.cv, s.art)
+    rd = rep.model_dump()
+    validation_pdf(str(d / "launch_check.pdf"), st["title"], rd)
+    audit_json(str(d / "audit.json"), {"title": st["title"], "mode": "validate", "report": rd})
+    st["report"] = dict(rd, apply={}, removed={}, marked=n)
+    st["applied"] = True
+    st["downloads"] = [{"file": "launch_check.pdf", "label": "Launch-check report (PDF)"},
+                       {"file": "proof_marked.pdf", "label": "Artwork with numbered findings"},
+                       {"file": "audit.json", "label": "Audit trail (JSON)"}]
+
+
 def _title(s: Session) -> str:
-    name = s.sheet.get("Product Name").value if s.sheet and s.sheet.get("Product Name") else Path(s.artwork_path).stem
-    brand = s.sheet.get("Brand").value if s.sheet and s.sheet.get("Brand") else ""
-    return f"{brand} {name}".strip()
+    def get(*labels):
+        for lab in labels:
+            f = s.sheet.get(lab) if s.sheet else None
+            if f and f.value:
+                return f.value
+        return ""
+    name = get("Product Name", "product_name") or next((e.text for e in s.art.elements if e.kind == "brand_copy"), "") \
+        or Path(s.artwork_path).stem
+    brand = get("Brand", "brand")
+    return f"{brand} {name}".strip() if brand and brand.lower() not in name.lower() else name
 
 
 def _guidance(st: dict):
@@ -272,13 +317,16 @@ def apply(sid: str):
     results = ap.run(b.rows, str(v2))
     annotate(str(v2), str(d / "v2_marked.pdf"), b.rows, s.art, results)
     annotate(str(v1), str(d / "redline.pdf"), b.rows, s.art, None)
-    report, art2 = verify(str(v1), str(v2), s.art, b.rows, results, s.sheet)
-    downloads = [("v2_marked.pdf", "Draft v2 artwork (with review marks)"), ("v2.pdf", "Draft v2 artwork (clean)"),
-                 ("redline.pdf", "Redline proof of the current artwork")]
+    sheet_v2 = d / "content_sheet_v2.xlsx"
     if s.sheet_path:
         updates = {r.apply_params["ref"]: r.apply_params.get("value", r.new) for r in b.rows
                    if r.status in ("accepted", "edited") and r.apply_mode == "sheet_only" and r.apply_params.get("ref")}
-        write_sheet_updates(s.sheet_path, str(d / "content_sheet_v2.xlsx"), updates)
+        write_sheet_updates(s.sheet_path, str(sheet_v2), updates)
+    report, art2 = verify(str(v1), str(v2), s.art, b.rows, results, s.sheet,
+                          (s.sheet_path, str(sheet_v2)) if s.sheet_path else None)
+    downloads = [("v2_marked.pdf", "Draft v2 artwork (with review marks)"), ("v2.pdf", "Draft v2 artwork (clean)"),
+                 ("redline.pdf", "Redline proof of the current artwork")]
+    if s.sheet_path:
         downloads.append(("content_sheet_v2.xlsx", "Content sheet v2"))
     vr = {rc.row_id: rc.status for rc in report.rows}
     brief_xlsx(str(d / "revision_brief.xlsx"), b, st.get("guidance", {}), vr)
