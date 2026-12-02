@@ -1,0 +1,9 @@
+.venv
+.git
+.cache
+out
+runs
+**/__pycache__
+.pytest_cache
+.DS_Store
+.env

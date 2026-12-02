@@ -1,17 +1,18 @@
 services:
   - type: web
     name: briefline
-    runtime: python
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn briefline.server:app --host 0.0.0.0 --port $PORT
+    dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.7
       - key: BRIEFLINE_PROVIDER
-        value: mock
+        value: mock            # set to deepseek once DEEPSEEK_API_KEY is added
       - key: DEEPSEEK_API_KEY
         sync: false
       - key: BRIEFLINE_PASSCODE
-        sync: false
+        sync: false            # optional: live AI only for ?passcode=...
+      - key: BRIEFLINE_LIVE_SESSIONS_PER_DAY
+        value: "80"
+      - key: BRIEFLINE_RATE_PER_HOUR
+        value: "20"

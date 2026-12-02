@@ -11,6 +11,35 @@ BriefLine reads the current artwork PDF and a change email. It then:
 - applies the approved changes to the artwork in the pack's own fonts;
 - re-reads the draft and runs a launch-readiness check before anything goes to print.
 
+## Two ways to use it
+
+The homepage has one composer with two modes:
+
+- **Revise artwork.** Upload the current artwork and, optionally, its content sheet, then describe the change the way you'd email it. You get questions, a revision brief with accept/edit/reject, a draft v2 PDF, and a launch check of the draft.
+- **Validate artwork.** Upload an artwork and its approved content workbook. No prompt is needed. You get a launch check with every finding explained and numbered on the proof, plus a PDF report.
+
+Supported inputs:
+
+- **Vector PDFs** are read exactly. 2–4 page proofs are laid side by side on one sheet so every panel is checked together.
+- **Images** (PNG, JPG, WEBP, TIFF) are read with Tesseract OCR. Edits on images are applied as patches and flagged for the designer. On photos, anything the OCR could not read goes to a person, never to a false "ready".
+- **Content sheets** in the Dancing Fish format, or approved-content workbooks with Product Info, Ingredients & Allergens, Nutrition and Claims & Storage tabs.
+
+The gallery includes ten products from the Esko AIForge 500-product benchmark: PASS, REVIEW and eight failure types.
+
+## Esko AIForge 500-product benchmark (validation)
+
+Run `python -m eval.benchmark.run_benchmark /path/to/esko_aiforge_benchmark_500`. The predictions are scored with the benchmark's own evaluator.
+
+| Split | Status accuracy | Finding F1 | False alarms on PASS |
+|---|---|---|---|
+| Train (350) | 100% | 99.9% | 0% |
+| Validation (75) | 100% | 100% | 0% |
+| Test (75) | 100% | 100% | 0% |
+
+- No LLM is involved, and all 500 products run in under 2 seconds.
+- The benchmark uses clean synthetic vector text and checks consistency against the approved content, not legal compliance.
+- The single missed finding (AF-0086) is listed in the ground truth both as a value mismatch and as a missing nutrient.
+
 ## What it does on the sample
 
 The email names 5 changes. BriefLine produces 26 brief rows and 13 questions. Some of the rows the email never asks for:
@@ -98,9 +127,25 @@ Every call goes through the Anthropic Python SDK. DeepSeek exposes an Anthropic-
 .venv/bin/python -m pytest -q tests
 ```
 
-## Deploy on Render
+## Deploy (Docker, Render)
 
-`render.yaml` is included. It uses Python 3.12 with the start command `uvicorn briefline.server:app --host 0.0.0.0 --port $PORT`. Set `DEEPSEEK_API_KEY` and `BRIEFLINE_PASSCODE` as secrets.
+The `Dockerfile` builds Python 3.12 with Tesseract OCR. `render.yaml` deploys it as a Docker web service.
+
+```bash
+docker build -t briefline . && docker run -p 8000:8000 briefline
+```
+
+On Render: **New → Blueprint**, pick the repository, then set these secrets:
+
+- `DEEPSEEK_API_KEY`, then change `BRIEFLINE_PROVIDER` to `deepseek` for live AI;
+- optionally `BRIEFLINE_PASSCODE`.
+
+Protections built in:
+
+- per-address rate limit (`BRIEFLINE_RATE_PER_HOUR`);
+- a daily cap on live-AI sessions (`BRIEFLINE_LIVE_SESSIONS_PER_DAY`), after which the app falls back to demo mode;
+- upload size and type checks;
+- uploaded files deleted after `BRIEFLINE_SESSION_TTL_HOURS`.
 
 ## Project layout
 

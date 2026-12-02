@@ -485,3 +485,7 @@ table.bt th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06e
   .barrow { grid-template-columns: 120px 1fr 44px; }
   .topbar .project, #providerPill, #verdictPill { display: none; }
 }
+/* keep long file names from widening the composer on small screens */
+.composer-b > *, .composer-files > * { min-width: 0; }
+@media (max-width: 1080px) { .composer-b { grid-template-columns: minmax(0, 1fr); } .composer-files { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+@media (max-width: 640px) { .composer-files { grid-template-columns: minmax(0, 1fr); } .composer-h { flex-wrap: wrap; } }
