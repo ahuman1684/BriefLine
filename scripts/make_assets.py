@@ -36,3 +36,14 @@ back = pymupdf.Rect(46, 401, 443, 854)
 jpg(p1, OUT / "back_before.jpg", 150, back)
 jpg(p2, OUT / "back_after.jpg", 150, back)
 print("assets written:", sorted(x.name for x in OUT.iterdir()))
+
+# benchmark sample thumbnails (pages imposed side by side, as the app reads them)
+import json  # noqa: E402
+from briefline.ingest.convert import to_pdf  # noqa: E402
+bench = ROOT / "samples" / "benchmark"
+(OUT / "bench").mkdir(exist_ok=True)
+for rec in json.loads((bench / "index.json").read_text()):
+    tmp = ROOT / "out" / f"thumb_{rec['record_id']}.pdf"
+    to_pdf((bench / f"{rec['record_id']}.pdf").read_bytes(), "x.pdf", tmp)
+    jpg(pymupdf.open(tmp)[0], OUT / "bench" / f"{rec['record_id']}.jpg", 28, q=80)
+print("bench thumbs:", len(list((OUT / "bench").iterdir())))

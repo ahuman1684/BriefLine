@@ -22,6 +22,7 @@ const ORIGIN_LABEL = { requested: "Requested", knock_on: "Knock-on", ai_suggesti
 const S = {
   st: null, step: "inputs", sel: null, filter: "all", samples: [], sample: null, files: { artwork: null, sheet: null },
   health: null, chat: {}, vt: {}, signed: {}, editing: false, compare: 55, layer: "after", busy: false, lowerTab: "keep",
+  page: "home", mode: "revise", sampleProduct: null, products: [], heroCut: 62,
 };
 
 // ------------------------------------------------------------------ api
@@ -195,7 +196,18 @@ const src = (w, dpi = 144) => `/api/session/${S.st.sid}/render/${w}?dpi=${dpi}&t
 // ------------------------------------------------------------------ chrome
 function renderChrome() {
   const st = S.st;
-  $("#project").innerHTML = st ? `${esc(st.title)} <span>· ${esc((st.changes || []).length)} requested changes</span>` : `<span>New revision</span>`;
+  document.body.classList.toggle("home", S.page === "home");
+  if (S.page === "home") {
+    $("#project").outerHTML = `<div class="project nav" id="project"><a href="#how">How it works</a><a href="#showcase">Showcase</a>
+      <a href="#validation">Validation</a><a href="#benchmark">Benchmark</a><a href="#faq">FAQ</a></div>`;
+    $("#verdictPill").innerHTML = st ? `<button class="btn" data-go="${st.mode === "validate" ? "launch" : "understand"}">Open workspace ⟶</button>` : "";
+    const demo0 = (S.health?.provider) === "mock";
+    $("#providerPill").className = "pill " + (demo0 ? "demo" : "live");
+    $("#providerPill").innerHTML = `<i class="dot"></i>${demo0 ? "Demo mode" : "Live AI"}`;
+    return;
+  }
+  if ($("#project").classList.contains("nav")) $("#project").outerHTML = `<div class="project" id="project"></div>`;
+  $("#project").innerHTML = st ? `${esc(st.title)} <span>· ${st.mode === "validate" ? "Launch check" : `${(st.changes || []).length} requested changes`}</span>` : `<span>New revision</span>`;
   const h = S.health;
   const label = st?.provider?.label || h?.label || "";
   const demo = (st?.provider?.provider || h?.provider) === "mock";
@@ -203,8 +215,9 @@ function renderChrome() {
   $("#providerPill").innerHTML = `<i class="dot"></i>${demo ? "Demo mode · recorded AI responses" : esc(label) + " · live"}`;
   const v = st?.report?.verdict;
   $("#verdictPill").innerHTML = v ? `<span class="chip ${v.status}" style="font-size:12px;padding:4px 10px">${v.status === "blocked" ? "Not ready to print" : v.status === "warnings" ? "Needs sign-off" : "Ready to print"}</span>` : "";
-  const enabled = (id) => id === "inputs" || (st && (["launch", "export"].includes(id) ? st.applied : true));
-  const done = (id) => st && ({ inputs: true, understand: true, questions: st.progress.answered >= st.progress.questions && st.progress.questions > 0,
+  const revOnly = ["questions", "brief", "apply"];
+  const enabled = (id) => id === "inputs" || (st && !(st.mode === "validate" && revOnly.includes(id)) && (["launch", "export"].includes(id) ? st.applied : true));
+  const done = (id) => st && !(st.mode === "validate" && revOnly.includes(id)) && ({ inputs: true, understand: true, questions: st.progress.answered >= st.progress.questions && st.progress.questions > 0,
     brief: st.progress.decided === st.progress.rows, apply: st.applied, launch: st.applied && Object.keys(S.signed).length > 0, export: false }[id]);
   const badge = (id) => {
     if (!st) return "";
@@ -229,15 +242,26 @@ function renderChrome() {
 }
 
 function go(step) {
-  if (!S.st && step !== "inputs") return;
+  if (step === "inputs" || step === "home") { location.hash = "#/"; setTimeout(() => $("#start")?.scrollIntoView({ behavior: "smooth" }), 60); return; }
+  if (!S.st) return;
+  if (S.st.mode === "validate" && ["questions", "brief", "apply"].includes(step)) return toast("This step is part of a revision. Start one from the homepage.");
   if (["launch", "export"].includes(step) && !S.st.applied) return toast("Apply the approved changes first.");
   S.step = step; S.editing = false;
-  render();
+  const h = `#/app/${step}`;
+  if (location.hash !== h) location.hash = h; else render();
   $("#main").scrollTo({ top: 0 });
 }
+function route() {
+  const m = location.hash.match(/^#\/app\/(\w+)/);
+  if (m && S.st) { S.page = "app"; S.step = m[1]; }
+  else if (!location.hash.startsWith("#/app")) S.page = "home";
+  else { S.page = "home"; history.replaceState(null, "", "#/"); }
+}
+window.addEventListener("hashchange", () => { const prev = S.page; route(); render(); if (prev !== S.page || S.page === "app") $("#main").scrollTo({ top: 0 }); });
 function render() {
   renderChrome();
-  const v = { inputs: viewInputs, understand: viewUnderstand, questions: viewQuestions, brief: viewBrief, apply: viewApply, launch: viewLaunch, export: viewExport }[S.step];
+  if (S.page === "home") return viewHome($("#main"));
+  const v = { inputs: viewHome, understand: viewUnderstand, questions: viewQuestions, brief: viewBrief, apply: viewApply, launch: viewLaunch, export: viewExport }[S.step] || viewUnderstand;
   v($("#main"));
 }
 
@@ -293,10 +317,14 @@ function viewInputs(m) {
 }
 
 async function analyse() {
-  const email = $("#email").value.trim();
-  if (!email) return toast("Paste the change email first.", true);
-  const steps = ["Reading vector text, fonts and layers", "Detecting dieline panels and hidden text", "Locating certification marks (vision)",
-    "Extracting requested changes from the email", "Tracing knock-on changes (rules + LLM)", "Measuring fit and writing designer guidance"];
+  const email = (S.emailText ?? $("#email")?.value ?? "").trim();
+  const mode = S.mode;
+  if (mode === "revise" && email.length < 10) return toast("Describe the change, or paste the email from your product team.", true);
+  const steps = mode === "validate"
+    ? ["Reading vector text, fonts and layers (OCR for images)", "Detecting panels and hidden text", "Comparing with the approved content sheet",
+       "Decoding the barcode from its bars", "Measuring type size and contrast", "Applying FDA, GS1 and allergen rules"]
+    : ["Reading vector text, fonts and layers (OCR for images)", "Detecting dieline panels and hidden text", "Locating certification marks (vision)",
+       "Extracting requested changes from the email", "Tracing knock-on changes (rules + LLM)", "Measuring fit and writing designer guidance"];
   const ov = document.createElement("div");
   ov.className = "loading";
   ov.innerHTML = `<div class="box"><h3>Analysing the change</h3><div class="ticks">${steps.map((s) => `<div><i></i>${s}</div>`).join("")}</div></div>`;
@@ -308,15 +336,241 @@ async function analyse() {
   try {
     const f = new FormData();
     f.append("email", email);
+    f.append("mode", mode);
+    if (S.sampleProduct && !S.files.artwork) f.append("sample_product", S.sampleProduct);
     if (S.files.artwork) f.append("artwork", S.files.artwork);
     if (S.files.sheet) f.append("sheet", S.files.sheet);
     const st = await api("/api/session", { method: "POST", form: f });
     i = steps.length; tick();
     await new Promise((r) => setTimeout(r, 350));
-    S.st = st; S.vt = {}; S.chat = {}; S.signed = {}; S.sel = null;
-    go("understand");
+    S.st = st; S.vt = {}; S.chat = {}; S.signed = {}; S.sel = null; S.renderTick = Date.now();
+    go(mode === "validate" ? "launch" : "understand");
   } catch (e) { toast(e.message, true); }
   finally { clearInterval(timer); ov.remove(); }
+}
+
+// ------------------------------------------------------------------ homepage
+const ICON = {
+  read: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4h10l6 6v10H4z"/><path d="M14 4v6h6M8 14h8M8 17h5"/></svg>`,
+  reason: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/></svg>`,
+  ask: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M10 9.5a2 2 0 1 1 2.5 2c-.4.2-.5.5-.5 1"/><circle cx="12" cy="14.6" r=".4"/></svg>`,
+  apply: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 6l3 3"/></svg>`,
+  check: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>`,
+};
+const CATCH = [
+  ["Knock-on changes", "A new pack size changes the net weight, the ounces, servings per container and the barcode, not just one number.", "480g → NET WT 21.2 OZ (1 LB 5.2 OZ) 600g · About 7 servings"],
+  ["Claims that stop being true", "Swap an ingredient and the claims follow: a vegan claim becomes valid, a ‘no added sugar’ badge has to go.", "Honey → date syrup: vegan ✓ · NO ADDED SUGAR ✕ (21 CFR 101.60)"],
+  ["Lookalike traps", "Changing the oil must not touch Sunflower Seeds. Similar wording is shown and left alone on purpose.", "Vegetable Oil (…) → Sunflower Oil · Sunflower Seeds unchanged"],
+  ["Conflicts between documents", "When the artwork, the content sheet and the email disagree, you are asked, not guessed for.", "Honey 1% on artwork vs 9% in the content sheet"],
+  ["Hidden and unreadable text", "Text covered by other artwork, and glyphs that cannot be read with confidence, go to a person.", "EU nutrition table hidden under the US panel"],
+  ["Print-level defects", "Barcodes decoded from the bars, type measured in millimetres, contrast sampled from pixels.", "UPC 1 20000 00003 6 ✓ · ingredient ‘o’ 1.19 mm < 1.59 mm"],
+];
+const FAQ = [
+  ["What files can I use?", "Vector PDFs exported from packaging tools work best: text, fonts and layers are read exactly. Multi-page proofs are laid side by side. Images (PNG, JPG, WEBP, TIFF) are read with OCR; edits on images are applied as patches and flagged for the designer."],
+  ["Does it change my original file?", "No. Approved rows are applied to a copy (draft v2). The engine edits only the drawing instructions inside each approved change; a pixel comparison proves nothing else on the file moved."],
+  ["Where is AI used, and what if it is wrong?", "A language model reads the request, looks for knock-on effects the rules missed and writes designer instructions. Code checks every quote, element and cell it returns; its suggestions start unapproved and can never fail a check on their own."],
+  ["Which regulations does it check?", "US packaging rules for the prototype: net quantity (21 CFR 101.105), Nutrition Facts and servings (101.9), ingredient order (101.4), claims (101.60), allergens (FALCPA), type size (101.2), GTIN rules (GS1). Summaries are for prototyping, not legal advice."],
+  ["Can I check an artwork without changing it?", "Yes. Choose ‘Validate artwork’, upload the artwork and its approved content sheet, and get a launch check with every finding marked on the proof."],
+  ["What happens to my files?", "They stay on this server for a few hours to build your results, then they are deleted. Nothing is shared with other users."],
+];
+
+function viewHome(m) {
+  const prods = S.products;
+  const sel = prods.find((p) => p.record_id === S.sampleProduct);
+  const artName = S.files.artwork?.name || (sel ? `${sel.product_name} (benchmark ${sel.record_id})` : "Dancing Fish Berry Crunch · 480 g US carton (sample)");
+  const artThumb = S.files.artwork ? (S.artPreview || "") : (sel ? `assets/bench/${sel.record_id}.jpg` : "assets/sample_thumb.png");
+  const sample = S.samples.find((x) => x.id === S.sample) || S.samples[0];
+  const prompt = S.emailText ?? (sel ? "" : sample?.text ?? "");
+  m.innerHTML = `
+  <section class="hero2"><div class="home-wrap">
+    <div>
+      <div class="kicker">Packaging artwork, revised and verified</div>
+      <h1>Change the pack.<br><em>Keep the launch date.</em></h1>
+      <p class="sub">Upload the current artwork and say what changed. BriefLine finds every element on the pack that has to move, writes the designer's brief, applies the approved edits to the file, and checks the result against FDA, GS1 and your approved content before it goes to print.</p>
+      <div class="cta-row"><button class="btn primary big" data-home="start-revise">Start a revision ⟶</button>
+        <button class="btn big" data-home="start-validate">Validate an artwork</button></div>
+      <div class="trustline"><span>Vector PDFs and images</span><span>Every change traced to its source</span><span>AI proposes, code verifies</span></div>
+    </div>
+    <div class="shot">
+      <div class="frame"><div class="bar"><i></i><i></i><i></i></div><div class="img"><img src="assets/carton_hero.jpg" alt="Packaging dieline with review pins">
+        <span class="pinx" style="left:13%;top:63%;background:#5b3991;animation-delay:.3s">1</span>
+        <span class="pinx" style="left:12%;top:47%;background:#5b3991;animation-delay:.5s">4</span>
+        <span class="pinx" style="left:93%;top:44%;background:#2a66d9;animation-delay:.7s">7</span>
+        <span class="pinx" style="left:15%;top:17%;background:#2a66d9;animation-delay:.9s">13</span></div></div>
+      <div class="float" style="left:0;top:34px;width:230px"><b>5 requested → 26 rows</b><span class="muted">including servings, ounces, claims and the barcode the email never mentioned</span></div>
+      <div class="float" style="right:-6px;top:170px;width:250px"><b><span class="chip requested">R1</span> Net weight</b>
+        <div class="row-mini"><span class="muted">was</span><span style="text-decoration:line-through;color:var(--bad)">480g</span>
+        <span class="muted">now</span><span style="color:var(--good);font-weight:700">NET WT 21.2 OZ (1 LB 5.2 OZ) 600g</span>
+        <span class="muted">rule</span><span class="mono">21 CFR 101.105</span></div></div>
+      <div class="float" style="left:30px;bottom:0;width:270px"><b>Launch check</b><div class="row-flex" style="flex-wrap:wrap;gap:6px">
+        <span class="chip pass">4 verified</span><span class="chip review">4 for designer</span><span class="chip pass">0 unexpected pixels</span></div></div>
+    </div>
+  </div></section>
+
+  <section class="sec-tight"><div class="home-wrap">
+    <div class="stats">
+      <div><b>100%</b><span>status accuracy on the 500-product Esko AIForge benchmark</span></div>
+      <div><b>0</b><span>false alarms on the 100 compliant products</span></div>
+      <div><b>5 → 26</b><span>requested changes vs. brief rows found on the sample email</span></div>
+      <div><b>0</b><span>unexpected pixel changes across every revision test</span></div>
+    </div>
+  </div></section>
+
+  <section class="sec" id="start" style="padding-top:40px"><div class="home-wrap">
+    <div class="kicker">Start here</div>
+    <h2>${S.mode === "validate" ? "Check an artwork before it goes to print" : "Describe the change. We'll do the rest."}</h2>
+    <p class="lead">${S.mode === "validate" ? "Upload the artwork and its approved content sheet. You get a launch check with every finding explained and marked on the proof."
+      : "Upload the current artwork (PDF or image) and the content sheet if you have one, then write the change the way you'd email it."}</p>
+    <div class="composer">
+      <div class="composer-h"><div class="seg"><button data-mode="revise" class="${S.mode === "revise" ? "on" : ""}">Revise artwork</button>
+        <button data-mode="validate" class="${S.mode === "validate" ? "on" : ""}">Validate artwork</button></div>
+        <span class="muted small" style="margin-left:auto">US market · FDA 21 CFR 101 · GS1 · FALCPA</span></div>
+      <div class="composer-b">
+        <div class="composer-files">
+          <label class="fdrop" id="dArt"><div class="lab">Artwork <span class="muted tiny">PDF, PNG, JPG</span></div>
+            <div class="ph" style="${artThumb ? `background-image:url(${artThumb})` : ""}">${artThumb ? "" : "Drop a file or click"}</div>
+            <div class="nm">${esc(artName)}</div>
+            <input type="file" id="hArt" accept="application/pdf,image/png,image/jpeg,image/webp,image/tiff" hidden></label>
+          <label class="fdrop" id="dSheet"><div class="lab">Content sheet <span class="muted tiny">XLSX, optional</span></div>
+            <div class="nm">${esc(S.files.sheet?.name || (S.files.artwork ? "None (optional)" : sel ? `Approved content for ${sel.record_id}` : "Berry Crunch content sheet (sample)"))}</div>
+            <input type="file" id="hSheet" accept=".xlsx" hidden></label>
+          ${S.files.artwork || S.files.sheet || sel ? `<button class="btn ghost small" id="resetFiles">↺ Back to the sample carton</button>` : ""}
+        </div>
+        <div class="composer-p">
+          ${S.mode === "revise" ? `
+            <div class="samples">${S.samples.map((x) => `<button data-sample="${x.id}" class="${!sel && !S.files.artwork && x.id === (sample && sample.id) && S.emailText == null ? "on" : ""}">${esc(x.name)}</button>`).join("")}</div>
+            <textarea id="hPrompt" class="input" placeholder="Describe the change, or paste the email from your product team. For example: We're moving from 480 g to 600 g, replacing honey with date syrup, and replace “old line” with “new line”.">${esc(prompt)}</textarea>`
+          : `<div style="font-weight:700">What the launch check covers</div>
+            <div class="checks-list"><div>Approved content vs artwork, field by field</div><div>Net quantity format and placement</div>
+              <div>Nutrition Facts maths (%DV, calories)</div><div>Allergen declarations</div><div>Claims vs ingredients</div>
+              <div>Barcode decoded from the bars</div><div>Minimum type size, measured</div><div>Hidden or unreadable text</div></div>
+            <div class="muted small">No prompt needed. Upload an approved content workbook (Product Info / Ingredients & Allergens / Nutrition / Claims & Storage) to compare field by field.</div>`}
+          <div class="composer-f"><span class="muted tiny">Files are deleted from this server after a few hours.</span>
+            <button class="btn primary big" id="hGo">${S.mode === "validate" ? "Run launch check ⟶" : "Analyse the change ⟶"}</button></div>
+        </div>
+      </div>
+    </div>
+    ${prods.length ? `<div style="margin-top:26px" class="row-flex"><b>Or pick a product from the Esko AIForge benchmark</b>
+      <span class="muted small">Synthetic 2-page proofs with known, injected issues</span></div>
+      <div class="gallery">${prods.map((p) => `<div class="gcard ${S.sampleProduct === p.record_id && !S.files.artwork ? "on" : ""}" data-prod="${p.record_id}">
+        <div class="gi" style="background-image:url(assets/bench/${p.record_id}.jpg)"></div>
+        <div class="gb"><div class="gn">${esc(p.product_name)}</div>
+        <div class="gt">${esc(p.injected_issue_types.split(";").map((t) => t.toLowerCase().replace(/_/g, " ")).join(" · ") || "no injected issues")}</div></div></div>`).join("")}</div>` : ""}
+  </div></section>
+
+  <section class="sec" id="how" style="background:var(--surface);border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="home-wrap">
+    <div class="kicker">How it works</div><h2>From a request to a print-checked file, with a person in control</h2>
+    <p class="lead">Each step is engineering you can inspect. The language model only does what code cannot, and code checks everything it says.</p>
+    <div class="steps5">
+      <div class="s5"><div class="ic">${ICON.read}</div><h4>Read</h4><p>Vector text, fonts, colours, layers and drawing order straight from the PDF; panels from the dieline; OCR for images.</p></div>
+      <div class="s5"><div class="ic">${ICON.reason}</div><h4>Reason</h4><p>Rules as code trace every knock-on change; an LLM looks for what the rules missed, with every claim verified.</p></div>
+      <div class="s5"><div class="ic">${ICON.ask}</div><h4>Ask</h4><p>Only what's missing or conflicting, each question with its evidence and a recommended answer.</p></div>
+      <div class="s5"><div class="ic">${ICON.apply}</div><h4>Apply</h4><p>Approved rows are typeset into the PDF in the pack's own fonts. Nothing else on the file changes.</p></div>
+      <div class="s5"><div class="ic">${ICON.check}</div><h4>Validate</h4><p>The draft is re-read, pixel-diffed and checked against FDA, GS1 and the approved content.</p></div>
+    </div>
+  </div></section>
+
+  <section class="sec" id="showcase"><div class="home-wrap split2">
+    <div class="compare" id="cmp" style="--cut:${S.heroCut}%"><img src="assets/back_after.jpg" alt="Back panel after the approved changes"><img class="after" src="assets/back_before.jpg" alt="Back panel before">
+      <span class="tag chip requested" style="left:12px">After</span><span class="tag chip outline" style="right:12px">Before</span>
+      <div class="handle"><b>⇆</b></div><input type="range" min="0" max="100" value="${S.heroCut}" aria-label="Compare before and after"></div>
+    <div><div class="kicker">Real output, not a mock-up</div><h2>The edit lands in the file, in the pack's own typeface</h2>
+      <p class="lead">Drag to compare the back panel of the sample carton before and after the approved changes.</p>
+      <ul class="bullets">
+        <li><i>1</i><div><b>Tagline set in the embedded Acorn font</b><span>Same 13.7 pt, same purple, balanced line breaks measured from the glyphs.</span></div></li>
+        <li><i>2</i><div><b>Ingredient list re-justified</b><span>Sunflower Oil and Date Syrup (TBC%) set in place; Sunflower Seeds untouched.</span></div></li>
+        <li><i>3</i><div><b>Barcode removed, GS1 placeholder left</b><span>A new pack size needs a new GTIN, so the old code can't stay.</span></div></li>
+        <li><i>4</i><div><b>Proven containment</b><span>Every changed pixel belongs to an approved row. Anything else blocks print.</span></div></li>
+      </ul></div>
+  </div></section>
+
+  <section class="sec" style="background:var(--surface);border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="home-wrap">
+    <div class="kicker">What it catches</div><h2>The changes an email never mentions</h2>
+    <div class="catch">${CATCH.map(([h, p, ex], i) => `<div class="card"><span class="chip ${["requested", "knock_on", "ai", "conflict", "review", "pass"][i]}">${String(i + 1).padStart(2, "0")}</span>
+      <h4>${h}</h4><p>${p}</p><div class="ex">${esc(ex)}</div></div>`).join("")}</div>
+  </div></section>
+
+  <section class="sec dark" id="validation"><div class="home-wrap split2">
+    <div><div class="kicker">Validation built in</div><h2 style="color:#fff">A launch check that shows its working</h2>
+      <p class="lead">Every finding comes with the measured value, the expected value, the rule it comes from and its place on the artwork. Definite errors block print; anything uncertain goes to a person.</p>
+      <div class="tech">
+        <div><b>Barcode from geometry</b><span>UPC-A decoded from the bar rectangles; check digit and magnification measured.</span></div>
+        <div><b>Type size in millimetres</b><span>Lowercase ‘o’ rendered at 1200 dpi and measured against 1/16 in.</span></div>
+        <div><b>Pixel-diff containment</b><span>Before/after renders compared; every change must belong to an approved row.</span></div>
+        <div><b>Approved content match</b><span>Name, quantity, barcode, ingredients, allergens, nutrients, claims, storage.</span></div>
+        <div><b>Hidden text</b><span>Text drawn under opaque artwork is found from the drawing order.</span></div>
+        <div><b>Rules as code</b><span>FDA 21 CFR 101, FALCPA and GS1, each finding with its citation.</span></div>
+      </div></div>
+    <div class="vcard"><div class="vh"><span style="font-size:26px">⛔</span><div><div class="big">Not ready to print</div><small style="color:#9c96ba">Dancing Fish Berry Crunch · draft v2</small></div></div>
+      <div class="vline"><span class="chip fail">fail</span><div>Total Fat %DV printed 2.2%, should be 19%<small>15 g ÷ 78 g = 19.2% · 21 CFR 101.9(c)</small></div><span class="mono" style="color:#9c96ba">F1</span></div>
+      <div class="vline"><span class="chip fail">fail</span><div>Tree nuts listed only as “may contain”<small>Almonds, pecans, walnuts are ingredients · FALCPA</small></div><span class="mono" style="color:#9c96ba">F2</span></div>
+      <div class="vline"><span class="chip fail">fail</span><div>Ingredient text ‘o’ is 1.19 mm, minimum 1.59 mm<small>Measured from rendered glyphs · 21 CFR 101.2(c)</small></div><span class="mono" style="color:#9c96ba">V3</span></div>
+      <div class="vline"><span class="chip review">review</span><div>Net weight set in a stand-in font<small>Embedded subset lacks the glyphs · designer to re-set</small></div><span class="mono" style="color:#9c96ba">R1</span></div>
+      <div class="vline"><span class="chip pass">pass</span><div>UPC 1 20000 00003 6 decodes, check digit valid<small>0.28 mm module · 85% magnification</small></div><span class="mono" style="color:#9c96ba">V1</span></div>
+      <div class="vline"><span class="chip pass">pass</span><div>All changed pixels inside approved rows<small>5 regions · 0 unexpected</small></div><span class="mono" style="color:#9c96ba">D</span></div>
+    </div>
+  </div></section>
+
+  <section class="sec"><div class="home-wrap">
+    <div class="kicker">Built for the people in the loop</div><h2>One brief, three jobs made easier</h2>
+    <div class="roles">
+      <div class="card"><h4>Brand manager</h4><div class="muted small">Asks for the change</div><ul><li>Writes the change the way they'd email it</li><li>Answers only real questions</li><li>Approves each row with its source</li></ul></div>
+      <div class="card"><h4>Design studio</h4><div class="muted small">Makes the change</div><ul><li>Gets exact text, font, size, colour and position</li><li>Receives a draft v2 and a numbered redline</li><li>Knows exactly what must not change</li></ul></div>
+      <div class="card"><h4>Regulatory &amp; QA</h4><div class="muted small">Signs it off</div><ul><li>Sees every rule with its citation</li><li>Gets measured evidence, not opinions</li><li>Signs off the items that need a person</li></ul></div>
+    </div>
+  </div></section>
+
+  <section class="sec" id="benchmark" style="background:var(--surface);border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="home-wrap bench">
+    <div><div class="kicker">Measured, not claimed</div><h2>Esko AIForge benchmark: 500 products</h2>
+      <p class="lead">Synthetic two-page proofs with approved content sheets and injected issues (100 PASS, 320 FAIL, 80 REVIEW). Scored with the benchmark's own evaluator. No language model involved in this check.</p>
+      <table class="bt" style="margin-top:18px"><tr><th>Split</th><th>Status accuracy</th><th>Finding F1</th><th>False alarms on PASS</th></tr>
+        <tr><td>Train (350)</td><td>100%</td><td>99.9%</td><td>0%</td></tr><tr><td>Validation (75)</td><td>100%</td><td>100%</td><td>0%</td></tr>
+        <tr><td>Test (75)</td><td>100%</td><td>100%</td><td>0%</td></tr><tr><td><b>All 500</b></td><td><b>100%</b></td><td><b>99.9%</b></td><td><b>0%</b></td></tr></table>
+      <p class="muted small" style="margin-top:12px">Clean vector text and consistency rules only: this benchmark does not measure legal compliance or real-world photos. 500 products checked in under 2 seconds.</p></div>
+    <div>${[["Allergen statement missing", 44, 44], ["Barcode mismatch", 71, 71], ["Claim added", 61, 61], ["Claim missing", 58, 58], ["Ingredient missing", 61, 61],
+      ["Net quantity mismatch", 52, 52], ["Nutrient missing", 52, 52], ["Nutrition value mismatch", 48, 49], ["Unreadable text → review", 80, 80],
+      ["Product name mismatch", 53, 53], ["Serving size mismatch", 56, 56], ["Storage instruction missing", 63, 63]].map(([n, h, t]) =>
+      `<div class="barrow"><span>${n}</span><div class="b"><i style="width:${(h / t) * 100}%"></i></div><span class="mono">${h}/${t}</span></div>`).join("")}</div>
+  </div></section>
+
+  <section class="sec" id="faq"><div class="home-wrap" style="max-width:860px">
+    <div class="kicker">Questions</div><h2>Good to know</h2>
+    <div class="faq">${FAQ.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join("")}</div>
+  </div></section>
+
+  <div class="home-wrap"><div class="finalcta"><div><h2>Try it on your own artwork</h2><p>A PDF or an image and one sentence is enough.</p></div>
+    <button class="btn big" data-home="start-revise">Start a revision ⟶</button></div>
+    <div class="footer"><span><b>BriefLine</b> · prototype built for the Esko AIForge hackathon 2026. Not an Esko product.</span>
+      <span>Regulatory notes are summaries for prototyping, not legal advice.</span></div></div>`;
+
+  // composer wiring
+  const pickArt = (file) => {
+    if (!file) return;
+    S.files.artwork = file; S.sampleProduct = null;
+    S.artPreview = file.type.startsWith("image/") ? URL.createObjectURL(file) : "";
+    if (S.emailText == null && S.mode === "revise") S.emailText = "";
+    viewHome(m); $("#start").scrollIntoView({ block: "start" });
+  };
+  $("#hArt").onchange = (e) => pickArt(e.target.files[0]);
+  $("#hSheet").onchange = (e) => { S.files.sheet = e.target.files[0] || null; viewHome(m); $("#start").scrollIntoView({ block: "start" }); };
+  const dz = $("#dArt");
+  dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("over"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("over"));
+  dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("over"); pickArt(e.dataTransfer.files[0]); });
+  $("#hPrompt")?.addEventListener("input", (e) => (S.emailText = e.target.value));
+  $$("[data-sample]").forEach((b) => (b.onclick = () => { S.sample = b.dataset.sample; S.emailText = null; S.sampleProduct = null; S.files = { artwork: null, sheet: null }; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
+  $$("[data-mode]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
+  $$("[data-prod]").forEach((c) => (c.onclick = () => {
+    S.sampleProduct = c.dataset.prod; S.files = { artwork: null, sheet: null };
+    if (S.mode === "revise") S.emailText = "";
+    viewHome(m); $("#start").scrollIntoView({ block: "start" });
+    toast(S.mode === "validate" ? "Benchmark product selected. Run the launch check." : "Benchmark product selected. Describe a change, or switch to Validate.");
+  }));
+  $("#resetFiles")?.addEventListener("click", (e) => { e.preventDefault(); S.files = { artwork: null, sheet: null }; S.sampleProduct = null; S.emailText = null; viewHome(m); $("#start").scrollIntoView({ block: "start" }); });
+  $("#hGo").onclick = () => { if (S.mode === "revise") S.emailText = $("#hPrompt").value; analyse(); };
+  $$("[data-home]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.home.endsWith("validate") ? "validate" : "revise"; viewHome(m); $("#start").scrollIntoView({ behavior: "smooth" }); }));
+  const cmp = $("#cmp");
+  $("input", cmp).addEventListener("input", (e) => { S.heroCut = +e.target.value; cmp.style.setProperty("--cut", S.heroCut + "%"); });
 }
 
 // ------------------------------------------------------------------ 2. understand
@@ -331,7 +585,9 @@ function viewUnderstand(m) {
   m.innerHTML = `<div class="view">
     <div class="view-head"><div><h1>What the system read</h1>
       <p>Text comes from the PDF's vector content, not OCR: exact characters, fonts, sizes, colours and drawing order. Dieline guides are filtered by layer, panels come from the cut and crease lines, and logos are located by vision.</p></div>
-      <div class="actions"><button class="btn primary" data-go="questions">Answer ${st.progress.questions - st.progress.answered} questions ⟶</button></div></div>
+      <div class="actions">${st.mode === "validate" ? `<button class="btn primary" data-go="launch">Open launch check ⟶</button>`
+        : `<button class="btn primary" data-go="questions">Answer ${st.progress.questions - st.progress.answered} questions ⟶</button>`}</div></div>
+    ${st.input?.note ? `<div class="banner">ℹ ${esc(st.input.note)}</div>` : ""}
     <div class="two">
       <div id="vU"></div>
       <div class="grid">
@@ -341,13 +597,13 @@ function viewUnderstand(m) {
           <div class="tile" style="${hidden.length ? "border-color:#f3c3c3" : ""}"><b style="color:${hidden.length ? "var(--bad)" : "inherit"}">${hidden.length}</b><span>hidden text blocks</span></div>
           <div class="tile"><b>${marks.length}</b><span>marks found by vision</span></div>
         </div>
-        <div class="card"><div class="card-h"><h3>Requested in the email</h3><span class="chip outline">${st.changes.length}</span>
+        ${st.mode === "validate" ? "" : `<div class="card"><div class="card-h"><h3>Requested in the email</h3><span class="chip outline">${st.changes.length}</span>
           <span class="muted tiny" style="margin-left:auto">${st.changes.filter((c) => c.quote_verified).length}/${st.changes.length} quotes verified in the email</span></div>
           ${st.changes.map((c) => `<div class="change"><div class="ft"><span class="chip requested">${typeLabel[c.type] || c.type}</span>
             ${c.quote_verified ? `<span class="chip pass">✓ quote found</span>` : `<span class="chip review">quote not found: check</span>`}</div>
             ${c.old_text || c.new_text ? `<div class="oldnew"><span class="o">${esc(c.old_text || "—")}</span><span class="muted">→</span><span class="n">${esc(c.new_text || "(leave empty)")}</span></div>` : ""}
-            <div class="quote">“${esc(c.quote)}”</div></div>`).join("")}
-        </div>
+            <div class="quote">“${esc(c.quote)}”</div></div>`).join("") || `<div class="empty">No specific change could be read. Rephrase the request, e.g. replace "old text" with "new text".</div>`}
+        </div>`}
         ${st.notes.length ? `<div class="card"><div class="card-h"><h3>What the email doesn't say</h3></div><div class="card-b" style="padding-top:8px">
           ${st.notes.map((n) => `<div class="list-item" style="padding-left:0">• ${esc(n)}</div>`).join("")}</div></div>` : ""}
         ${hidden.length ? `<div class="card" style="border-color:#f3c3c3"><div class="card-h"><h3>Hidden text found</h3><span class="chip fail">${hidden.length}</span></div>
@@ -630,10 +886,12 @@ function viewLaunch(m) {
   const icon = { blocked: "⛔", warnings: "⚠", ready: "✓" }[v.status];
   m.innerHTML = `<div class="view">
     <div class="verdict ${v.status}"><div class="icon" style="font-size:26px">${icon}</div>
-      <div><h2>${esc(v.headline)}</h2><p>${blockers.length ? `${blockers.length} blocking item${blockers.length > 1 ? "s" : ""}, mostly issues already on the current artwork plus inputs still to come (new GTIN, nutrition values).` : "No blocking items."}
+      <div><h2>${esc(v.headline)}</h2><p>${blockers.length ? `${blockers.length} blocking item${blockers.length > 1 ? "s" : ""}${st.mode === "validate" ? " found on this artwork. Click any item to see it on the proof." : ", mostly issues already on the current artwork plus inputs still to come (new GTIN, nutrition values)."}` : "No blocking items."}
         ${warns.length ? ` ${signedN}/${warns.length} warnings signed off.` : ""}</p></div>
       <div class="counts"><div><b style="color:var(--bad)">${blockers.length}</b><span>blocking</span></div><div><b style="color:var(--warn)">${warns.length}</b><span>sign-off</span></div><div><b style="color:var(--good)">${passed.length}</b><span>passed</span></div></div></div>
-    <div class="grid" style="grid-template-columns:1fr 1fr;margin-bottom:16px">
+    ${st.mode === "validate" ? `<div class="row-flex" style="margin-bottom:14px;gap:10px"><button class="btn" data-go="understand">See what was read</button>
+      <span class="muted small">${esc(st.input?.note || "")}</span></div>` : ""}
+    <div class="grid ${st.mode === "validate" ? "hidden" : ""}" style="grid-template-columns:1fr 1fr;margin-bottom:16px">
       <div class="card"><div class="card-h"><h3>Fixed by this revision</h3><span class="chip pass">${rep.resolved.length}</span></div>
         ${rep.resolved.map((x) => `<div class="list-item">✓ ${esc(x)}</div>`).join("") || `<div class="empty">None</div>`}</div>
       <div class="card"><div class="card-h"><h3>New issues introduced</h3><span class="chip ${rep.new_issues.length ? "fail" : "pass"}">${rep.new_issues.length}</span></div>
@@ -655,10 +913,10 @@ function showOnArtwork({ el, rect }) {
   const b = [Math.min(...boxes.map((x) => x[0])), Math.min(...boxes.map((x) => x[1])), Math.max(...boxes.map((x) => x[2])), Math.max(...boxes.map((x) => x[3]))];
   const mdl = document.createElement("div");
   mdl.className = "modal";
-  mdl.innerHTML = `<div class="box"><div class="card-h"><h3>Evidence on the draft v2</h3><button class="btn ghost" style="margin-left:auto">Close ✕</button></div><div id="mv"></div></div>`;
+  mdl.innerHTML = `<div class="box"><div class="card-h"><h3>Evidence on the artwork</h3><button class="btn ghost" style="margin-left:auto">Close ✕</button></div><div id="mv"></div></div>`;
   document.body.append(mdl);
   mdl.onclick = (e) => { if (e.target === mdl || e.target.closest("button")) mdl.remove(); };
-  const v = new Viewer($("#mv", mdl), { id: "modal", src: src("v2"), height: Math.min(700, window.innerHeight * 0.8) });
+  const v = new Viewer($("#mv", mdl), { id: "modal", src: src(S.st.mode === "validate" ? "v1" : "v2"), height: Math.min(700, window.innerHeight * 0.8) });
   v.overlay(boxes.map(hlSvg).join(""));
   setTimeout(() => v.zoomTo(b, 0.5), 50);
 }
@@ -682,6 +940,9 @@ function viewExport(m) {
 document.addEventListener("click", (e) => {
   const g = e.target.closest("[data-go]");
   if (g) go(g.dataset.go);
+  const a = e.target.closest('.nav a[href^="#"]');
+  if (a) { e.preventDefault(); if (S.page !== "home") location.hash = "#/"; setTimeout(() => $(a.getAttribute("href"))?.scrollIntoView({ behavior: "smooth" }), 50); }
+  if (e.target.closest(".brand")) { location.hash = "#/"; }
 });
 document.addEventListener("keydown", (e) => {
   if (S.step !== "brief" || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
@@ -696,10 +957,11 @@ document.addEventListener("keydown", (e) => {
 
 (async function init() {
   try {
-    [S.health, S.samples] = await Promise.all([api("/api/health"), api("/api/samples")]);
+    [S.health, S.samples, S.products] = await Promise.all([api("/api/health"), api("/api/samples"), api("/api/sample-products").catch(() => [])]);
     S.sample = S.samples[0]?.id;
     const p = new URLSearchParams(location.search).get("passcode");
     if (p) { localStorage.setItem("bl_passcode", p); history.replaceState(null, "", location.pathname); }
   } catch (e) { toast(e.message, true); }
+  route();
   render();
 })();
