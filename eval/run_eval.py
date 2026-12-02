@@ -1,0 +1,79 @@
+"""Score the brief against hand-written answer keys for each test email.
+
+    python -m eval.run_eval            # provider from BRIEFLINE_PROVIDER (default mock)
+    BRIEFLINE_PROVIDER=deepseek DEEPSEEK_API_KEY=... python -m eval.run_eval
+
+Writes eval/results.md. Rows: recall of expected brief rows; questions: recall of expected questions;
+must-not: things that must never appear (e.g. touching Sunflower Seeds, a false milk allergen).
+Apply: every row accepted, applied to the PDF and verified.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from briefline.apply.engine import Applier  # noqa: E402
+from briefline.llm.client import LLMClient  # noqa: E402
+from briefline.pipeline import run  # noqa: E402
+from briefline.verify.validate import verify  # noqa: E402
+
+ART = ROOT / "samples" / "DancingFish_BerryCrunch_480g_US_Carton.pdf"
+SHEET = ROOT / "samples" / "DancingFish_BerryCrunch_US_Content_Sheet.xlsx"
+
+
+def hit(row, spec) -> bool:
+    if "element" in spec and not re.search(spec["element"], row.element, re.I):
+        return False
+    if "new" in spec and not re.search(spec["new"], row.new, re.I):
+        return False
+    if "current" in spec and not re.search(spec["current"], row.current, re.I):
+        return False
+    return True
+
+
+def main():
+    out_dir = ROOT / "out" / "eval"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["| Email | Rows found | Questions found | Must-not violations | Rows total | Verified / designer / failed | Unexpected pixel changes | AI cost | Time |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    details = []
+    tot = {"r": 0, "rn": 0, "q": 0, "qn": 0, "bad": 0}
+    for email_path in sorted((ROOT / "eval" / "emails").glob("*.txt")):
+        key = json.loads((ROOT / "eval" / "keys" / f"{email_path.stem}.json").read_text())
+        t0 = time.time()
+        client = LLMClient()
+        s, b = run(str(ART), str(SHEET), email_path.read_text(), client)
+        got_rows = [spec["label"] for spec in key["rows"] if any(hit(r, spec) for r in b.rows)]
+        got_q = [q["label"] for q in key["questions"] if any(re.search(q["text"], x.text, re.I) for x in b.questions)]
+        bad = [m["label"] for m in key["must_not"] if any(hit(r, m) for r in b.rows)]
+        for r in b.rows:
+            r.status = "accepted"
+        v2 = out_dir / f"{email_path.stem}_v2.pdf"
+        res = Applier(str(ART), s.art).run(b.rows, str(v2))
+        rep, _ = verify(str(ART), str(v2), s.art, b.rows, res, s.sheet)
+        n = lambda st: sum(1 for x in rep.rows if x.status == st)
+        unexpected = sum(1 for dd in rep.diff if not dd.expected)
+        cost = client.totals()["cost_usd"]
+        dt = time.time() - t0
+        lines.append(f"| {email_path.stem} | {len(got_rows)}/{len(key['rows'])} | {len(got_q)}/{len(key['questions'])} | {len(bad)} | "
+                     f"{len(b.rows)} | {n('verified')} / {n('needs_designer')} / {n('failed')} | {unexpected} | "
+                     f"${cost:.4f}{' (est.)' if client.provider == 'mock' else ''} | {dt:.1f}s |")
+        missed = [s_["label"] for s_ in key["rows"] if s_["label"] not in got_rows] + \
+                 [q["label"] for q in key["questions"] if q["label"] not in got_q]
+        details.append(f"- **{email_path.stem}**: missed {', '.join(missed) or 'nothing'}; violations {', '.join(bad) or 'none'}")
+        tot["r"] += len(got_rows); tot["rn"] += len(key["rows"]); tot["q"] += len(got_q); tot["qn"] += len(key["questions"]); tot["bad"] += len(bad)
+    summary = (f"Rows recall {tot['r']}/{tot['rn']} ({tot['r'] / tot['rn']:.0%}) · questions recall {tot['q']}/{tot['qn']} "
+               f"({tot['q'] / tot['qn']:.0%}) · must-not violations {tot['bad']}")
+    md = f"# Evaluation\n\nProvider: `{LLMClient().label}`\n\n{summary}\n\n" + "\n".join(lines) + "\n\n" + "\n".join(details) + "\n"
+    (ROOT / "eval" / "results.md").write_text(md)
+    print(md)
+
+
+if __name__ == "__main__":
+    main()

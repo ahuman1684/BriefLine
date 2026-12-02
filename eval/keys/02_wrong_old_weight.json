@@ -1,0 +1,12 @@
+{"rows": [
+  {"label": "Net weight 750 g in US units", "element": "^Net weight$", "new": "26\\.5 OZ.*750g"},
+  {"label": "GMO FREE badge removed", "element": "Claim badge", "new": "remove"},
+  {"label": "Servings per container", "element": "Servings", "new": "About 9"},
+  {"label": "New GTIN needed", "element": "Barcode"},
+  {"label": "Carton size check", "element": "Carton"}
+ ],
+ "questions": [
+  {"label": "500 g vs 480g conflict", "text": "500 g.*480g"},
+  {"label": "Barcode not mentioned", "text": "GTIN"}
+ ],
+ "must_not": []}

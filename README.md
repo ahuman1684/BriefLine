@@ -1,0 +1,118 @@
+# BriefLine
+
+**From a packaging change email to a verified, print-checked revision.**
+Esko AIForge 2026 · Problem 1 (Artwork Change Request → Revision Brief), with Problem 2's launch checks built in.
+
+BriefLine reads the current artwork PDF and a change email. It then:
+
+- works out every element on the pack that must change, including what the email doesn't mention;
+- asks the user only what it cannot know;
+- produces the revision brief, with accept / edit / reject on every row;
+- applies the approved changes to the artwork in the pack's own fonts;
+- re-reads the draft and runs a launch-readiness check before anything goes to print.
+
+## What it does on the sample
+
+The email names 5 changes. BriefLine produces 26 brief rows and 13 questions. Some of the rows the email never asks for:
+
+- **Net weight.** It becomes `NET WT 21.2 OZ (1 LB 5.2 OZ) 600g`, as US rules require (21 CFR 101.105). The front panel also needs a net weight and has none today.
+- **Servings.** Servings become *About 7* (600 g ÷ 85 g). The current 8 was already wrong: 8 × 85 = 680 g.
+- **Sunflower oil.** The oil swap leaves **Sunflower Seeds** alone, and that item is listed explicitly as "similar wording, not changed".
+- **Vegan claims.** Replacing honey makes the vegan claims true, so they are kept, with a check that the certification covers the new recipe.
+- **"No added sugar".** The claim is still illegal with date syrup (21 CFR 101.60(c)(2)), so the badge is removed.
+- **Barcode.** The old barcode is removed and a marked placeholder is left in its place, because a net-content change needs a new GTIN under GS1 rules.
+- **Conflicts.** Honey is 1% on the artwork but 9% in the content sheet. The tool asks which is right.
+- **Recipe effects.** New nutrition values are required, and the printed values are never scaled with the pack size. The carton-size question is raised. The content sheet is kept in sync.
+
+The draft v2 PDF is then re-read and checked:
+
+- **Rows verified:** 4 verified, 4 flagged for the designer, 0 failed.
+- **Pixel containment:** every changed pixel lies inside an approved change.
+- **Launch-check fixes:** five issues already on the pack are fixed by the revision (servings maths, vegan conflict, ounces, and so on).
+- **Launch-check blockers:**
+  - the new GTIN and the nutrition values are still to come;
+  - issues already on the artwork remain: every %DV figure is wrong, calories are 166 where the macros add up to 535, tree nuts appear only as "may contain", and the ingredient text is 1.19 mm against the 1.59 mm minimum.
+
+## How it works
+
+```
+email ─► LLM: requested changes (each quote verified against the email by code)
+artwork PDF ─► vector reader ─► panels, elements, fonts, hidden text ─┐
+content sheet ─► cells ───────────────────────────────────────────────┤
+                    rules engine (FDA / GS1 / FALCPA as code) ◄────────┤
+                    LLM review: knock-on changes the rules missed ◄────┘ (ids checked, never auto-approved)
+                         ▼
+             questions ─► revision brief (accept / edit / reject) ◄─ LLM designer guidance + row Q&A
+                         ▼
+     apply engine: content-stream surgery + typesetting in the embedded fonts ─► draft v2 PDF
+                         ▼
+     verify: re-read v2 · pixel diff containment · barcode decode · type size · contrast · rules
+                         ▼
+             launch verdict: Ready / Needs sign-off / Blocked, with evidence
+```
+
+### Engineering, not an LLM wrapper
+
+| Technique | What it does |
+|---|---|
+| Vector-native extraction | Text, font, size, colour, drawing order and optional-content layer come straight from the PDF. No OCR errors. Dieline guide text is removed by layer. |
+| Dieline panel detection | Cut and crease lines give the panel grid. Guide labels name the panels, including the principal display panel (PDP). |
+| Occlusion analysis | Text drawn before an opaque shape that covers it is flagged as hidden. This catches the EU nutrition table under the US panel. |
+| Barcode decoding from geometry | The UPC-A is read from the bar rectangles (95 modules, L/R codes). The check digit, module size and magnification are measured. |
+| Type-size measurement | Each lowercase "o" is rendered at 1200 dpi and its ink height measured against 21 CFR 101.2(c). |
+| Content-stream surgery | Standard PDF redaction rewrites the whole page; on the sample it thinned the GRANOLA headline's outline. BriefLine tracks the graphics and text matrices and deletes only the operators inside each change. Every other byte stays as it was. |
+| Typesetting with embedded fonts | New copy is set in the pack's own subset fonts, after checking each glyph is present. A fit solver works around obstacles (text, images, logos, vector art) and the enclosing frame. Line breaks minimise raggedness, and paragraphs are re-justified. |
+| Pixel-diff containment | v1 and v2 are rendered and compared, and the changed regions are grouped. Every changed pixel must fall inside an approved row; anything else blocks print. |
+| Rules as code with citations | Net quantity, servings rounding, %DV, Atwater calories, allergens, claim consistency, the organic statement, GTIN rules. |
+| Structured LLM use | Three narrow jobs: read the email, find knock-ons the rules missed, write designer guidance. All output comes through a fixed schema with full context. Quotes, element ids and cells are verified by code. AI rows start unapproved and can never fail a check on their own. |
+| Evaluation harness | Answer keys for four emails measure recall and must-not violations. Every run applies and verifies the result. |
+
+## Results (`python -m eval.run_eval`)
+
+See [`eval/results.md`](eval/results.md). On mock fixtures: 28/28 expected rows and 12/12 expected questions are found across four emails, with 0 must-not violations and 0 unexpected pixel changes.
+
+## Run it
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/uvicorn briefline.server:app --port 8765
+# open http://localhost:8765 and click "Analyse the change"
+```
+
+### AI providers
+
+Every call goes through the Anthropic Python SDK. DeepSeek exposes an Anthropic-compatible endpoint, so one codebase runs on either provider.
+
+| `BRIEFLINE_PROVIDER` | Key | Default model |
+|---|---|---|
+| `mock` (default) | none | Recorded responses in `fixtures/mock/`, with rule-based fallbacks for new emails |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` (set `BRIEFLINE_REASONING_MODEL=claude-opus-5-5` for the knock-on pass) |
+
+- Live responses are cached on disk (`.cache/llm`), so repeat runs cost nothing.
+- On a public deployment, set `BRIEFLINE_PASSCODE`. Visitors then get the recorded demo, and live AI runs only for `?passcode=...`.
+
+### Tests
+
+```bash
+.venv/bin/python -m pytest -q tests
+```
+
+## Deploy on Render
+
+`render.yaml` is included. It uses Python 3.12 with the start command `uvicorn briefline.server:app --host 0.0.0.0 --port $PORT`. Set `DEEPSEEK_API_KEY` and `BRIEFLINE_PASSCODE` as secrets.
+
+## Project layout
+
+```
+briefline/ingest      artwork + content-sheet readers
+briefline/brief       email extraction, rules engine, AI review, guidance
+briefline/checks      regulatory and consistency checks
+briefline/apply       content-stream surgery and typesetting engine
+briefline/verify      CV checks, diff containment, launch verdict
+briefline/server.py   FastAPI backend
+web/                  hand-built web app (no framework)
+eval/                 test emails, answer keys, scorer
+```
+
+The regulatory notes are our own summaries for prototyping and are not legal advice.

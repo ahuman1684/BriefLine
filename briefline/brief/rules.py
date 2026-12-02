@@ -184,7 +184,8 @@ class Builder:
                          apply_mode="note_only", confidence="medium")
             self.ask("carton", "missing", f"Does {c.new_text} still fit the current carton?",
                      ["Yes, same carton and dieline", "No, a new dieline will follow"], affects=[r.id])
-        old_num = re.escape(re.sub(r"\D", "", c.old_text) or "")
+        printed = next((e.text for e in nets if d.parse_grams(e.text)), "")
+        old_num = re.escape(re.sub(r"\D", "", printed or c.old_text) or "")  # sync from what is actually printed
         new_num = re.sub(r"\D", "", c.new_text)
         if old_num:
             self.sheet_rows(rf"\b{old_num}\s?(g|G)\b", lambda m: f"{new_num}{m.group(1)}",
@@ -290,7 +291,7 @@ class Builder:
         r = self.row(element="Ingredient list", current="(not present)", new=new_item, location=ing.location,
                      reason="New ingredient. Place it by weight, highest first (21 CFR 101.4(a)).", source_kind="email",
                      source_ref=c.quote, change_id=c.id, element_ids=[ing.id], apply_mode="replace_in_paragraph",
-                     apply_params={"insert_after": pos or (c.details or ""), "new": new_item}, confidence="medium")
+                     apply_params={"insert_after": pos, "new": new_item}, confidence="medium")
         self.ask(f"pos:{c.id}", "missing", f"Where does {new_item} go in the ingredient list (by weight)?",
                  [f"After {it}" for it in items[:6]], affects=[r.id])
         self._recipe_knockons(c, "", new_item)
@@ -412,10 +413,17 @@ class Builder:
                      apply_params={"new_text": "", "pad": round(el.size * 1.9, 1)})
             return
         exact = d.norm(c.old_text) == d.norm(el.text)
-        r = self.row(element=label, current=el.text, new=c.new_text, location=el.location,
-                     reason="Marketing copy change requested." if el.kind == "marketing_copy" else "Copy change requested.",
-                     source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[el.id],
-                     apply_mode="replace_text", confidence="high" if exact else "medium")
+        part = None if exact else re.search(r"\s*".join(re.escape(w) for w in c.old_text.split()), el.text, re.I)
+        if part:  # replace only the quoted words; the rest of the element (e.g. a bold label) stays as set
+            full = el.text[:part.start()] + c.new_text + el.text[part.end():]
+            r = self.row(element=label, current=el.text, new=full, location=el.location, reason="Copy change requested.",
+                         source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[el.id],
+                         apply_mode="replace_in_paragraph", apply_params={"old": part.group(0), "new": c.new_text})
+        else:
+            r = self.row(element=label, current=el.text, new=c.new_text, location=el.location,
+                         reason="Marketing copy change requested." if el.kind == "marketing_copy" else "Copy change requested.",
+                         source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[el.id],
+                         apply_mode="replace_text", confidence="high" if exact else "medium")
         old_end, new_end = el.text.strip()[-1:], c.new_text.strip()[-1:]
         if old_end in "!." and new_end.isalnum():
             self.ask(f"punct:{c.id}", "confirm",

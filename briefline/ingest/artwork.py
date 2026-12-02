@@ -189,7 +189,8 @@ def _read_blocks(page: pymupdf.Page, guide_boxes, design_spans) -> list[_Block]:
                 continue
             main = max(spans, key=lambda s: len(s["text"].strip()))
             line = Line(text=text, bbox=tuple(_union([s["bbox"] for s in spans])), origin_y=main["origin"][1],
-                        font=main["font"], size=round(main["size"], 2), color=main["color"])
+                        font=main["font"], size=round(main["size"], 2), color=main["color"],
+                        spans=[(s["text"], s["font"]) for s in spans])
             if lines and lines[-1].text == line.text and abs(lines[-1].bbox[1] - line.bbox[1]) < 1.5:
                 continue  # stacked duplicate (outline + fill)
             lines.append(line)

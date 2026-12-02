@@ -1,0 +1,5 @@
+{"data": {"changes": [
+  {"type": "copy_replace", "old_text": "Suitable for Vegans.", "new_text": "Suitable for Vegetarians.", "quote": "Please replace \"Suitable for Vegans.\" with \"Suitable for Vegetarians.\" on the back panel", "details": ""},
+  {"type": "ingredient_add", "old_text": "", "new_text": "milk chocolate chips", "quote": "because we are adding milk chocolate chips to the recipe", "details": "Given as the reason for the dietary change; the ingredient list must change too."},
+  {"type": "copy_remove", "old_text": "NO ADDED SUGAR", "new_text": "", "quote": "Also take off the NO ADDED SUGAR badge.", "details": ""}
+ ], "ambiguities": ["The milk chocolate chips' percentage, sub-ingredients and position in the list are not given."]}}

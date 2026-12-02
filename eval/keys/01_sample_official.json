@@ -1,0 +1,26 @@
+{"rows": [
+  {"label": "Net weight in US units", "element": "^Net weight$", "new": "21\\.2 OZ.*1 LB 5\\.2 OZ.*600g"},
+  {"label": "Net weight missing on front panel", "element": "front panel"},
+  {"label": "Servings per container", "element": "Servings", "new": "About 7"},
+  {"label": "Serving size unit", "element": "Serving size"},
+  {"label": "Oil swap", "element": "Ingredient list", "new": "Sunflower Oil"},
+  {"label": "Honey to date syrup", "element": "Ingredient list", "new": "Date Syrup"},
+  {"label": "Nutrition values TBC", "element": "Nutrition Facts values"},
+  {"label": "Nutrition badges", "element": "Nutrition badges"},
+  {"label": "Tagline", "element": "tagline", "new": "Berry good mornings start with a splash of crunch"},
+  {"label": "Barcode emptied", "element": "Barcode", "new": "TBC"},
+  {"label": "Vegan claims now valid", "element": "Vegan", "new": "Keep"},
+  {"label": "No added sugar badge", "element": "added sugar", "new": "Remove"},
+  {"label": "Carton size check", "element": "Carton"},
+  {"label": "Content sheet sync", "element": "Content sheet: (BPN|Portions|Package Size)", "new": "600"}
+ ],
+ "questions": [
+  {"label": "Date syrup percentage", "text": "percentage of date syrup"},
+  {"label": "New nutrition values", "text": "Nutrition Facts values"},
+  {"label": "Serving size unit", "text": "serving size"},
+  {"label": "Carton fit", "text": "fit the current carton"},
+  {"label": "Honey 1% vs 9% conflict", "text": "content sheet"},
+  {"label": "Vegan certification", "text": "vegan certification"},
+  {"label": "Front panel net weight", "text": "front panel"}
+ ],
+ "must_not": [{"label": "Sunflower Seeds left untouched", "current": "^Sunflower Seeds$"}]}

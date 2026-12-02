@@ -1,0 +1,4 @@
+{"data": {"changes": [
+  {"type": "ingredient_add", "old_text": "", "new_text": "peanut butter clusters", "quote": "please add peanut butter clusters to the ingredients", "details": "R&D is adding peanut butter clusters to the recipe."},
+  {"type": "copy_replace", "old_text": "Start tapping, swishing & shaking your tail fins!", "new_text": "Now with peanut butter crunch!", "quote": "Marketing also wants to replace the line \"Start tapping, swishing & shaking your tail fins!\" with \"Now with peanut butter crunch!\".", "details": ""}
+ ], "ambiguities": ["The percentage and position of peanut butter clusters in the ingredient list are not given.", "The sub-ingredients of the peanut butter clusters are not given."]}}

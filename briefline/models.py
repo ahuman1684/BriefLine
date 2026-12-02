@@ -15,6 +15,7 @@ class Line(BaseModel):
     font: str
     size: float
     color: int
+    spans: list[tuple[str, str]] = Field(default_factory=list)  # (text, font) runs in reading order
 
 
 class Element(BaseModel):

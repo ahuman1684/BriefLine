@@ -144,15 +144,25 @@ def title_ingredient(name: str) -> str:
     return " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in name.strip().split())
 
 
+# plant-based compounds that contain an animal or dairy word but are not dairy/animal products
+NOT_DAIRY = re.compile(r"\b(peanut|cocoa|shea|almond|cashew|nut|seed|apple|sunflower)\s+butter\b|"
+                       r"\b(coconut|oat|almond|soy|rice|cashew)\s+milk\b|\bbutternut\b|\bbuttermilk\s+substitute\b")
+
+
+def _clean(text: str) -> str:
+    return NOT_DAIRY.sub(" ", text.lower())
+
+
 def has_term(text: str, terms) -> list[str]:
-    low = text.lower()
+    low = _clean(text)
     return [t for t in terms if re.search(rf"\b{re.escape(t)}", low)]
 
 
 def allergens_in(text: str) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
+    low = _clean(text) + " " + " ".join(m.group(1) or m.group(2) or "" for m in NOT_DAIRY.finditer(text.lower()))
     for term, grp in ALLERGEN_TERMS.items():
-        if re.search(rf"\b{re.escape(term)}", text.lower()):
+        if re.search(rf"\b{re.escape(term)}", low):
             out.setdefault(grp, []).append(term)
     return out
 

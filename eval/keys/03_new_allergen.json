@@ -1,0 +1,11 @@
+{"rows": [
+  {"label": "Peanut butter clusters added", "element": "Ingredient list", "new": "Peanut Butter Clusters"},
+  {"label": "Tagline", "element": "tagline", "new": "Now with peanut butter crunch!"},
+  {"label": "Contains: Peanuts", "element": "Allergen", "new": "Peanuts"},
+  {"label": "Nutrition values TBC", "element": "Nutrition Facts values"}
+ ],
+ "questions": [
+  {"label": "Ingredient position", "text": "Where does Peanut Butter Clusters go"},
+  {"label": "New nutrition values", "text": "Nutrition Facts values"}
+ ],
+ "must_not": [{"label": "No false milk allergen", "new": "Contains: Milk"}, {"label": "No false vegan conflict", "element": "Vegan claims"}]}

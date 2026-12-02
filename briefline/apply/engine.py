@@ -218,6 +218,11 @@ class Applier:
     # ------------------------------------------------------------ planning
     def run(self, rows: list[BriefRow], out_pdf: str) -> list[ApplyResult]:
         active = [r for r in rows if r.status in ("accepted", "edited")]
+        # an insertion with no position yet is not applied (and its paragraph is not touched for it)
+        for r in [r for r in active if r.apply_mode == "replace_in_paragraph"
+                  and not r.apply_params.get("old") and not r.apply_params.get("insert_after")]:
+            self.results.append(ApplyResult(r.id, "skipped", "Waiting for an answer: where the new ingredient goes in the list"))
+            active.remove(r)
         plans = []
         clear_rects, text_rects = [], []
         replaced_ids = {eid for r in active if r.apply_mode in ("replace_text", "replace_in_paragraph", "clear_area")
@@ -390,9 +395,10 @@ class Applier:
         head = bold_head.group(1) if bold_head else ""
         body = text[len(head):].strip()
         first = el.lines[0]
-        body_line = next((l for l in el.lines if "regular" in l.font.lower()), el.lines[-1])
-        head_font_name = first.font
-        body_font_name = body_line.font
+        runs = [sp for ln in el.lines for sp in (ln.spans or [(ln.text, ln.font)])]
+        head_font_name = next((f for t, f in runs if head and t.strip() and t.strip() in head), first.font)
+        body_font_name = next((f for t, f in runs if t.strip() and not (head and t.strip() in head)), first.font)
+        body_line = next((l for l in el.lines if any(f == body_font_name for _, f in (l.spans or [(l.text, l.font)]))), el.lines[-1])
         size0 = body_line.size
         pitches = [b.origin_y - a.origin_y for a, b in zip(el.lines, el.lines[1:]) if b.origin_y - a.origin_y > 0.5]
         pitch = sorted(pitches)[len(pitches) // 2] if pitches else size0 * 1.2

@@ -1,0 +1,11 @@
+{"rows": [
+  {"label": "Dietary statement", "element": "Dietary", "new": "Vegetarians"},
+  {"label": "Milk chocolate chips added", "element": "Ingredient list", "new": "Milk Chocolate Chips"},
+  {"label": "Contains: Milk", "element": "Allergen", "new": "Milk"},
+  {"label": "Vegan claims and mark removed", "element": "Vegan claims", "new": "Remove"},
+  {"label": "No added sugar badge removed", "element": "Claim badge", "new": "remove"}
+ ],
+ "questions": [
+  {"label": "Ingredient position", "text": "Where does Milk Chocolate Chips go"}
+ ],
+ "must_not": []}
