@@ -177,7 +177,9 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
                     status = "failed"
             old = r.apply_params.get("old") or (r.current if r.apply_mode == "replace_text" and not r.apply_params.get("line_match") else "")
             if old and len(d.norm(old)) > 6:
-                if d.norm(old) in text2:
+                # old copy may legitimately survive inside the new copy ("No artificial colors" -> "... or flavors")
+                n_old, n_new = d.norm(old), d.norm(new or "")
+                if text2.count(n_old) > n_new.count(n_old) * max(1, text2.count(n_new)):
                     c.append(f"Old text still present: “{old[:50]}”")
                     status = "failed"
                 else:

@@ -108,6 +108,16 @@ class Builder:
                      [f"Artwork is right ({shown}); change it to {c.new_text}", f"Email is right; the artwork file is out of date"],
                      evidence=f"Email: “{c.quote}” · Artwork: {shown} at {nets[0].location}")
         for e in nets:
+            q = re.search(r"\d+(?:[.,]\d+)?\s?(?:kg|g|oz|lb)\b", e.text, re.I)
+            labelled = q and len(e.text.strip()) > len(q.group(0)) + 3
+            if labelled:  # a labelled field ("Net quantity: 200 g"): change only the value, keep the label
+                newval = f"{d._round1(new_g)} g ({d._round1(new_g / d.G_PER_OZ)} oz)"
+                self.row(element="Net weight", current=e.text, new=e.text[:q.start()] + newval + e.text[q.end():],
+                         location=e.location, reason=f"Pack size change. US labels state metric and US units "
+                         f"(21 CFR 101.105). {working}.", source_kind="email", source_ref=c.quote, change_id=c.id,
+                         element_ids=[e.id], apply_mode="replace_in_paragraph",
+                         apply_params={"old": q.group(0), "new": newval}, rule_id="NETQ-STATEMENT")
+                continue
             self.row(element="Net weight", current=e.text, new=stmt, location=e.location,
                      reason=f"Pack size change. US labels state net quantity in metric and US units; packs of 1–4 lb also "
                             f"give pounds and ounces (21 CFR 101.105). {working}.",
@@ -420,6 +430,9 @@ class Builder:
                          source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[el.id],
                          apply_mode="replace_in_paragraph", apply_params={"old": part.group(0), "new": c.new_text})
         else:
+            bullet = re.match(r"^\s*([•\-\*·])\s*", el.text)
+            if bullet and not c.new_text.lstrip().startswith(bullet.group(1)):
+                c = c.model_copy(update={"new_text": f"{bullet.group(1)} {c.new_text}"})  # keep list bullets
             r = self.row(element=label, current=el.text, new=c.new_text, location=el.location,
                          reason="Marketing copy change requested." if el.kind == "marketing_copy" else "Copy change requested.",
                          source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[el.id],

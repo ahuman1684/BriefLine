@@ -133,6 +133,19 @@ def _detect_panels(page: pymupdf.Page, guide_labels: list[tuple[str, tuple]]) ->
     return panels
 
 
+def _imposed_panels(page: pymupdf.Page, kw: str) -> list[Panel]:
+    import json
+    out = []
+    for i, r in enumerate(json.loads(kw.split(":", 1)[1]), 1):
+        text = page.get_text("text", clip=pymupdf.Rect(r)).upper()
+        m = re.search(r"\b(FRONT|BACK|LEFT|RIGHT|TOP|BOTTOM|SIDE)\s+PANEL\b", text)
+        name = f"{m.group(1).capitalize()} panel" if m else f"Page {i}"
+        if name == "Front panel":
+            name += " (principal display panel)"
+        out.append(Panel(name=name, bbox=tuple(r), row="main"))
+    return out
+
+
 def panel_of(panels: list[Panel], bbox) -> Panel:
     c = _center(bbox)
     for p in panels:
@@ -362,7 +375,7 @@ def _classify(text: str, blk: _Block, nfp_box) -> str:
         return "nfp"
     if BADGE_RE.match(t) and blk.size <= 10.5 and len(t) < 30 and not up.startswith("NET"):
         return "nutrition_badge"
-    if NET_RE.match(t) and len(t) < 45:
+    if (NET_RE.match(t) and len(t) < 45) or re.search(r"\bnet\s*(quantity|wt\.?|weight|contents)\s*:?\s*\d", t, re.I):
         return "net_weight"
     if any(up == p or up.replace(" ", "") == p.replace(" ", "") for p in CLAIM_PHRASES):
         return "claim_badge"
@@ -519,6 +532,9 @@ def read_artwork(path: str, ocr: str = "auto") -> Artwork:
     guide_boxes, guide_labels, design_spans = _guide_boxes(page)
     raster = ocr == "force" or (ocr == "auto" and is_raster(page, design_spans))
     panels = _detect_panels(page, guide_labels)
+    kw = doc.metadata.get("keywords") or ""
+    if kw.startswith("briefline-impose:"):
+        panels = _imposed_panels(page, kw)
     if raster:
         blocks = _ocr_lines(page)
         _ink_colours(page, blocks)

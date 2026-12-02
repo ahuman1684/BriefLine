@@ -18,6 +18,8 @@ DELIM = b"()<>[]{}/%"
 PATH_CONSTRUCT = {b"m", b"l", b"c", b"v", b"y", b"h", b"re"}
 PATH_PAINT = {b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"n"}
 TEXT_SHOW = {b"Tj", b"TJ", b"'", b'"'}
+GUIDE_LAYERS = {"Dimensions and text", "Cut", "Crease", "Glue", "Glue Code", "3D Assist", "Other", "Overall Dimensions",
+                "Dimensions", "Bleed", "Outside Bleed"}
 
 
 @dataclass
@@ -118,27 +120,63 @@ def operations(data: bytes):
 
 def remove_in_rects(doc: pymupdf.Document, page: pymupdf.Page, text_rects: list[pymupdf.Rect],
                     clear_rects: list[pymupdf.Rect]) -> dict:
-    """Delete text-show ops whose origin lies in text_rects (or clear_rects), and path paint sequences
-    whose bounds lie fully inside clear_rects. Returns counts."""
+    """Delete text-show ops whose origin lies in text_rects (or clear_rects), path paint sequences
+    fully inside clear_rects, and whole form XObjects fully inside clear_rects. Follows nested form
+    XObjects (e.g. imposed pages) with their transformation matrices. Returns counts."""
     to_page = page.transformation_matrix
     removed = {"text": 0, "paths": 0, "forms": 0}
-    forms = {}
+    by_invoker: dict[int, dict[bytes, tuple]] = {}
     for xref, name, invoker, bbox in page.get_xobjects():
-        if invoker != 0:
-            continue
         mt = doc.xref_get_key(xref, "Matrix")
         m = pymupdf.Matrix(*[float(v) for v in mt[1].strip("[]").split()]) if mt[0] == "array" else pymupdf.Matrix(1, 0, 0, 1, 0, 0)
-        forms[name.encode()] = (pymupdf.Rect(bbox), m)
-    for xref in page.get_contents():
+        by_invoker.setdefault(invoker, {})[name.encode()] = (xref, pymupdf.Rect(bbox), m)
+    uses: dict[int, int] = {}
+    for forms in by_invoker.values():
+        for xref, _, _ in forms.values():
+            uses[xref] = uses.get(xref, 0) + 1
+    done: set[int] = set()
+
+    def layer_name(owner_xref: int, prop: str) -> str:
+        for key in (f"Resources/Properties/{prop}", f"Properties/{prop}"):
+            t, v = doc.xref_get_key(owner_xref, key)
+            if t == "xref":
+                ocg = int(v.split()[0])
+                t2, name = doc.xref_get_key(ocg, "Name")
+                if t2 == "string":
+                    return name
+        return ""
+
+    def form_layer(fx: int) -> str:
+        t, v = doc.xref_get_key(fx, "OC")
+        if t == "xref":
+            t2, name = doc.xref_get_key(int(v.split()[0]), "Name")
+            return name if t2 == "string" else ""
+        return ""
+
+    def process(xref: int, ctm0: pymupdf.Matrix, forms: dict, owner: int):
         data = doc.xref_stream(xref)
+        if not data:
+            return
         cuts: list[tuple[int, int]] = []
-        ctm = pymupdf.Matrix(1, 0, 0, 1, 0, 0)
+        ctm = pymupdf.Matrix(ctm0)
         stack: list[pymupdf.Matrix] = []
         tm = tlm = pymupdf.Matrix(1, 0, 0, 1, 0, 0)
         leading = 0.0
         path_start, path_pts = None, []
-        for op, args, s, e in operations(data):
+        oc: list[bool] = []  # marked-content stack: True where the content belongs to a guide layer
+        for op, args, s_, e in operations(data):
             nums = [float(a.val) for a in args if a.kind == "num"]
+            if op in (b"BDC", b"BMC"):
+                guide = False
+                if op == b"BDC" and len(args) >= 2 and args[0].val == b"/OC" and args[1].kind == "name":
+                    guide = layer_name(owner, args[1].val.decode().lstrip("/")) in GUIDE_LAYERS
+                oc.append(guide or (bool(oc) and oc[-1]))
+                continue
+            if op == b"EMC":
+                if oc:
+                    oc.pop()
+                continue
+            in_guide = bool(oc) and oc[-1]
             if op == b"q":
                 stack.append(pymupdf.Matrix(ctm))
             elif op == b"Q":
@@ -159,24 +197,33 @@ def remove_in_rects(doc: pymupdf.Document, page: pymupdf.Page, text_rects: list[
             elif op in (b"T*", b"'", b'"'):
                 tlm = pymupdf.Matrix(1, 0, 0, 1, 0, -leading) * tlm
                 tm = tlm
-            if op == b"Do" and args and clear_rects:
+            if op == b"Do" and args:
                 f = forms.get(args[0].val.lstrip(b"/"))
                 if f:
+                    fx, fbox, fm = f
                     bb = None
-                    for corner in (f[0].tl, f[0].tr, f[0].bl, f[0].br):
-                        q = corner * f[1] * ctm * to_page
+                    for corner in (fbox.tl, fbox.tr, fbox.bl, fbox.br):
+                        q = corner * fm * ctm * to_page
                         bb = pymupdf.Rect(q, q) if bb is None else bb | q
-                    if any((r + (-0.5, -0.5, 0.5, 0.5)).contains(bb) for r in clear_rects):
-                        cuts.append((s, e))
+                    if clear_rects and any((r + (-0.5, -0.5, 0.5, 0.5)).contains(bb) for r in clear_rects):
+                        cuts.append((s_, e))
                         removed["forms"] += 1
+                    elif (fx not in done and uses.get(fx, 0) == 1 and not in_guide and form_layer(fx) not in GUIDE_LAYERS
+                          and any(bb.intersects(r) for r in text_rects + clear_rects)):
+                        done.add(fx)
+                        process(fx, fm * ctm, by_invoker.get(fx, {}), fx)
+            if in_guide:
+                if op in PATH_PAINT:
+                    path_start, path_pts = None, []
+                continue
             if op in TEXT_SHOW:
                 pt = pymupdf.Point(0, 0) * tm * ctm * to_page
                 if any((r + (-1, -1, 1, 1)).contains(pt) for r in text_rects + clear_rects):
-                    cuts.append((s, e))
+                    cuts.append((s_, e))
                     removed["text"] += 1
             elif op in PATH_CONSTRUCT:
                 if path_start is None:
-                    path_start = s
+                    path_start = s_
                 for k in range(0, len(nums) - (len(nums) % 2), 2):
                     if op == b"re" and k == 0 and len(nums) == 4:
                         x, y, w, h = nums
@@ -186,7 +233,7 @@ def remove_in_rects(doc: pymupdf.Document, page: pymupdf.Page, text_rects: list[
                     path_pts.append(pymupdf.Point(nums[k], nums[k + 1]) * ctm * to_page)
             elif op in PATH_PAINT or op in (b"W", b"W*"):
                 if op in (b"W", b"W*"):
-                    path_start, path_pts = None, []  # clipping paths are never removed
+                    path_start, path_pts = None, []
                     continue
                 if path_start is not None and path_pts and op != b"n" and clear_rects:
                     bb = pymupdf.Rect(path_pts[0], path_pts[0])
@@ -198,12 +245,15 @@ def remove_in_rects(doc: pymupdf.Document, page: pymupdf.Page, text_rects: list[
                 path_start, path_pts = None, []
         if cuts:
             out, last = [], 0
-            for s, e in sorted(cuts):
-                if s < last:
+            for a, b in sorted(cuts):
+                if a < last:
                     continue
-                out.append(data[last:s])
+                out.append(data[last:a])
                 out.append(b" ")
-                last = e
+                last = b
             out.append(data[last:])
             doc.update_stream(xref, b"".join(out))
+
+    for xref in page.get_contents():
+        process(xref, pymupdf.Matrix(1, 0, 0, 1, 0, 0), by_invoker.get(0, {}), page.xref)
     return removed

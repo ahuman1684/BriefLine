@@ -268,6 +268,10 @@ class Applier:
                                                 "as a marked instruction (OCR paragraphs are not reliable enough to re-set)",
                                                 rect=tuple(el.bbox)))
                 continue
+            elif r.apply_mode == "replace_in_paragraph" and el.align != "justify" and self._line_of(el, r):
+                ln = self._line_of(el, r)
+                text_rects.append(pymupdf.Rect(ln.bbox) + (0.2, 0.2, -0.2, -0.2))
+                plans.append((r, el, ("line", ln)))
             elif r.apply_mode == "replace_in_paragraph":
                 for ln in el.lines:
                     text_rects.append(pymupdf.Rect(ln.bbox) + (0.2, 0.2, -0.2, -0.2))
@@ -287,6 +291,8 @@ class Applier:
                 self.results.append(self._placeholder(r, el, extra))
             elif r.apply_mode == "replace_text":
                 self.results.append(self._replace_text(r, el, extra, replaced_ids))
+            elif r.apply_mode == "replace_in_paragraph" and isinstance(extra, tuple) and extra[0] == "line":
+                self.results.append(self._rewrite_line(r, el, extra[1]))
             elif r.apply_mode == "replace_in_paragraph":
                 if el.id in para_done:
                     continue
@@ -340,6 +346,43 @@ class Applier:
         for r, c in fills:
             self.page.draw_rect(r, color=None, fill=c, overlay=True)
         return len(fills)
+
+    @staticmethod
+    def _line_of(el: Element, r: BriefRow):
+        old = r.apply_params.get("old", "")
+        if not old:
+            return None
+        hits = [ln for ln in el.lines if old in ln.text]
+        return hits[0] if len(hits) == 1 else None
+
+    def _rewrite_line(self, r: BriefRow, el: Element, ln) -> ApplyResult:
+        """Rewrite one line run by run: the run holding the old words is edited, every other run keeps its
+        own font, and the line keeps its left edge and baseline."""
+        old, new = r.apply_params.get("old", ""), r.apply_params.get("new", "")
+        runs = [list(x) for x in (ln.spans or [(ln.text, ln.font)])]
+        done = False
+        for run in runs:
+            if old in run[0]:
+                run[0] = run[0].replace(old, new, 1)
+                done = True
+                break
+        if not done:  # old spans several runs: put the whole line in the main font
+            runs = [[ln.text.replace(old, new, 1), ln.font]]
+        x, y, size, color = ln.bbox[0], ln.origin_y, ln.size, _rgb(ln.color)
+        exact_all, placed = True, None
+        for text, font in runs:
+            if not text:
+                continue
+            alias, f, exact = self.fonts.resolve(font, text)
+            exact_all &= exact
+            self.page.insert_text((x, y), text, fontname=alias, fontsize=size, color=color)
+            w = f.text_length(text, fontsize=size)
+            rr = pymupdf.Rect(x, y - size * 0.8, x + w, y + size * 0.25)
+            placed = rr if placed is None else placed | rr
+            x += w
+        note = f"Line rewritten run by run at {size:g} pt" + ("" if exact_all else "; stand-in font for missing glyphs")
+        return ApplyResult(r.id, "exact_font" if exact_all else "stand_in_font", note, rect=tuple(placed),
+                           touched=[tuple(ln.bbox), tuple(placed)], size=size, original_size=size)
 
     def _row_rect(self, r: BriefRow):
         if r.apply_params.get("bbox"):

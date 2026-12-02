@@ -76,3 +76,35 @@ def test_apply_changes_only_approved_regions(sample, tmp_path):
     text = " ".join(e.text for e in art2.elements)
     assert "Berry good mornings" in text and "Start tapping" not in text
     assert not art2.of_kind("barcode")
+
+
+# ---------------------------------------------------------------- benchmark products (2-page vector proofs)
+BENCH = ROOT / "samples" / "benchmark"
+
+
+def test_content_match_on_benchmark_samples():
+    import json
+    from briefline.checks.content_match import validate_files
+    for rec in json.loads((BENCH / "index.json").read_text()):
+        res = validate_files(str(BENCH / f"{rec['record_id']}.pdf"), str(BENCH / f"{rec['record_id']}.xlsx"))
+        assert res["predicted_status"] == rec["status"], rec["record_id"]
+
+
+def test_revision_on_two_page_proof(tmp_path):
+    from briefline.ingest.convert import to_pdf
+    from briefline.pipeline import Session
+    pdf = tmp_path / "v1.pdf"
+    to_pdf((BENCH / "AF-0004.pdf").read_bytes(), "AF-0004.pdf", pdf)
+    s = Session(str(pdf), str(BENCH / "AF-0004.xlsx"),
+                'Please change the net quantity from 200 g to 250 g and replace "No artificial colors" with '
+                '"No artificial colors or flavors".', LLMClient(provider="mock"))
+    s.load().analyse()
+    b = s.brief()
+    assert {p.name for p in s.art.panels} == {"Front panel (principal display panel)", "Back panel"}
+    for r in b.rows:
+        r.status = "accepted"
+    res = Applier(str(pdf), s.art).run(b.rows, str(tmp_path / "v2.pdf"))
+    rep, art2 = verify(str(pdf), str(tmp_path / "v2.pdf"), s.art, b.rows, res, s.sheet)
+    assert all(dd.expected for dd in rep.diff)
+    text = " ".join(e.text for e in art2.elements)
+    assert "Net quantity: 250 g (8.8 oz)" in text and "No artificial colors or flavors" in text
