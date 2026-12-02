@@ -1,0 +1,275 @@
+"""FastAPI backend for the BriefLine web app."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import uuid
+from pathlib import Path
+
+import pymupdf
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from .apply.engine import Applier, annotate
+from .brief.guidance import ask as ask_row, design_guidance
+from .export.brief import audit_json, brief_pdf, brief_xlsx
+from .ingest.sheet import write_sheet_updates
+from .llm.client import LLMClient
+from .pipeline import Session
+from .verify import cv
+from .verify.validate import verify
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNS = ROOT / "runs"
+RUNS.mkdir(exist_ok=True)
+SAMPLE_ART = ROOT / "samples" / "DancingFish_BerryCrunch_480g_US_Carton.pdf"
+SAMPLE_SHEET = ROOT / "samples" / "DancingFish_BerryCrunch_US_Content_Sheet.xlsx"
+EMAILS = ROOT / "eval" / "emails"
+WEB = ROOT / "web"
+
+app = FastAPI(title="BriefLine")
+SESSIONS: dict[str, dict] = {}
+LOCK = threading.Lock()
+
+
+def _client(passcode: str | None) -> LLMClient:
+    want = os.getenv("BRIEFLINE_PROVIDER", "mock").lower()
+    need = os.getenv("BRIEFLINE_PASSCODE")
+    if want != "mock" and need and passcode != need:
+        return LLMClient(provider="mock")  # public visitors get the recorded demo, never the paid API
+    return LLMClient(provider=want)
+
+
+def _get(sid: str) -> dict:
+    st = SESSIONS.get(sid)
+    if not st:
+        raise HTTPException(404, "Session expired. Start again from Inputs.")
+    return st
+
+
+def _row_dict(r, guidance):
+    d = r.model_dump()
+    d["guidance"] = guidance.get(r.id)
+    return d
+
+
+def _state(st: dict) -> dict:
+    s: Session = st["session"]
+    b = s.brief()
+    st["brief"] = b
+    art = s.art
+    log = s.client.log
+    totals = s.client.totals()
+    answered = sum(1 for q in b.questions if q.answer)
+    rows = [_row_dict(r, st.get("guidance", {})) for r in b.rows]
+    decided = sum(1 for r in b.rows if r.status != "pending")
+    return {
+        "sid": st["sid"], "title": st["title"],
+        "provider": {"label": s.client.label, "provider": s.client.provider, "model": s.client.model},
+        "artwork": {"width": art.width, "height": art.height, "panels": [p.model_dump() for p in art.panels],
+                    "elements": [dict(e.model_dump(exclude={"lines"}), location=e.location, lines=len(e.lines))
+                                 for e in art.elements]},
+        "email": s.email, "changes": [c.model_dump() for c in b.changes], "notes": b.ai_notes,
+        "rows": rows, "questions": [q.model_dump() for q in b.questions],
+        "keep": [k.model_dump() for k in b.keep], "findings": [f.model_dump() for f in b.findings],
+        "llm": {"log": log, "totals": totals},
+        "progress": {"questions": len(b.questions), "answered": answered, "rows": len(b.rows), "decided": decided},
+        "report": st.get("report"), "applied": st.get("applied", False), "downloads": st.get("downloads", []),
+    }
+
+
+@app.get("/api/health")
+def health():
+    c = LLMClient()
+    return {"ok": True, "provider": c.provider, "model": c.model, "label": c.label,
+            "passcode": bool(os.getenv("BRIEFLINE_PASSCODE"))}
+
+
+@app.get("/api/samples")
+def samples():
+    out = []
+    for p in sorted(EMAILS.glob("*.txt")):
+        name = p.stem.split("_", 1)[-1].replace("_", " ").capitalize()
+        out.append({"id": p.stem, "name": name, "text": p.read_text().strip()})
+    return out
+
+
+@app.post("/api/session")
+def create(email: str = Form(...), artwork: UploadFile | None = File(None), sheet: UploadFile | None = File(None),
+           x_passcode: str | None = Header(None)):
+    sid = uuid.uuid4().hex[:10]
+    d = RUNS / sid
+    d.mkdir(parents=True)
+    art_path, sheet_path = d / "v1.pdf", d / "sheet.xlsx"
+    if artwork is not None and artwork.filename:
+        with open(art_path, "wb") as f:
+            shutil.copyfileobj(artwork.file, f)
+    else:
+        shutil.copy(SAMPLE_ART, art_path)
+    if sheet is not None and sheet.filename:
+        with open(sheet_path, "wb") as f:
+            shutil.copyfileobj(sheet.file, f)
+    elif artwork is None or not artwork.filename:
+        shutil.copy(SAMPLE_SHEET, sheet_path)
+    else:
+        sheet_path = None
+    try:
+        pymupdf.open(art_path)
+    except Exception:
+        raise HTTPException(400, "The artwork file is not a readable PDF.")
+    s = Session(str(art_path), str(sheet_path) if sheet_path else None, email, _client(x_passcode))
+    s.load().analyse()
+    st = {"sid": sid, "dir": d, "session": s, "title": _title(s)}
+    with LOCK:
+        SESSIONS[sid] = st
+    _guidance(st)
+    return _state(st)
+
+
+def _title(s: Session) -> str:
+    name = s.sheet.get("Product Name").value if s.sheet and s.sheet.get("Product Name") else Path(s.artwork_path).stem
+    brand = s.sheet.get("Brand").value if s.sheet and s.sheet.get("Brand") else ""
+    return f"{brand} {name}".strip()
+
+
+def _guidance(st: dict):
+    """Dry-run apply to measure fit, then ask the LLM for designer guidance with that context."""
+    s: Session = st["session"]
+    b = s.brief()
+    rows = [r.model_copy() for r in b.rows]
+    for r in rows:
+        if r.status == "pending":
+            r.status = "accepted"
+    try:
+        res = Applier(s.artwork_path, s.art).run(rows, str(st["dir"] / "_dryrun.pdf"))
+        fits = {x.row_id: {"mode": x.mode, "note": x.note, "size_pt": x.size} for x in res}
+    except Exception as e:  # never block the brief on the dry run
+        fits = {"error": str(e)}
+    st["fits"] = fits
+    st["guidance"] = design_guidance(b.rows, s.art, fits, s.email, s.client)
+
+
+@app.get("/api/session/{sid}")
+def get_state(sid: str):
+    return _state(_get(sid))
+
+
+@app.post("/api/session/{sid}/answers")
+def answers(sid: str, payload: dict):
+    st = _get(sid)
+    s: Session = st["session"]
+    for k, v in payload.items():
+        if v is None or v == "":
+            s.answers.pop(k, None)
+        else:
+            s.answers[k] = str(v)
+    st.pop("report", None)
+    st["applied"] = False
+    return _state(st)
+
+
+@app.post("/api/session/{sid}/decide")
+def decide(sid: str, payload: dict):
+    st = _get(sid)
+    s: Session = st["session"]
+    b = s.brief()
+    ids = payload.get("row_ids") or [payload.get("row_id")]
+    status = payload.get("status", "accepted")
+    for r in b.rows:
+        if r.id in ids:
+            s.decide(r, status, payload.get("new"))
+    return _state(st)
+
+
+@app.post("/api/session/{sid}/ask")
+def ask(sid: str, payload: dict):
+    st = _get(sid)
+    s: Session = st["session"]
+    b = s.brief()
+    row = next((r for r in b.rows if r.id == payload.get("row_id")), None)
+    if row is None:
+        raise HTTPException(404, "Row not found")
+    ans = ask_row(row, s.art, b.findings, payload.get("question", ""), s.email, s.client,
+                  st.get("fits", {}).get(row.id))
+    return {"answer": ans, "llm": {"log": s.client.log, "totals": s.client.totals()}}
+
+
+@app.post("/api/session/{sid}/apply")
+def apply(sid: str):
+    st = _get(sid)
+    s: Session = st["session"]
+    b = s.brief()
+    d: Path = st["dir"]
+    if not any(r.status in ("accepted", "edited") for r in b.rows):
+        raise HTTPException(400, "Accept at least one row first.")
+    v1, v2 = d / "v1.pdf", d / "v2.pdf"
+    ap = Applier(str(v1), s.art)
+    results = ap.run(b.rows, str(v2))
+    annotate(str(v2), str(d / "v2_marked.pdf"), b.rows, s.art, results)
+    annotate(str(v1), str(d / "redline.pdf"), b.rows, s.art, None)
+    report, art2 = verify(str(v1), str(v2), s.art, b.rows, results, s.sheet)
+    downloads = [("v2_marked.pdf", "Draft v2 artwork (with review marks)"), ("v2.pdf", "Draft v2 artwork (clean)"),
+                 ("redline.pdf", "Redline proof of the current artwork")]
+    if s.sheet_path:
+        updates = {r.apply_params["ref"]: r.apply_params.get("value", r.new) for r in b.rows
+                   if r.status in ("accepted", "edited") and r.apply_mode == "sheet_only" and r.apply_params.get("ref")}
+        write_sheet_updates(s.sheet_path, str(d / "content_sheet_v2.xlsx"), updates)
+        downloads.append(("content_sheet_v2.xlsx", "Content sheet v2"))
+    vr = {rc.row_id: rc.status for rc in report.rows}
+    brief_xlsx(str(d / "revision_brief.xlsx"), b, st.get("guidance", {}), vr)
+    brief_pdf(str(d / "revision_brief.pdf"), b, st.get("guidance", {}), st["title"], report.verdict.model_dump())
+    downloads = [("revision_brief.pdf", "Revision brief (PDF)"), ("revision_brief.xlsx", "Revision brief (Excel)")] + downloads
+    ok = [r.bbox for r in report.diff if r.expected]
+    bad = [r.bbox for r in report.diff if not r.expected]
+    (d / "diff.png").write_bytes(cv.diff_overlay_png(str(v1), str(v2), ok, bad))
+    res_map = {x.row_id: {"mode": x.mode, "note": x.note, "rect": x.rect} for x in results}
+    st["report"] = dict(report.model_dump(), apply=res_map, removed=getattr(ap, "removed", {}))
+    audit_json(str(d / "audit.json"), {"title": st["title"], "email": s.email, "answers": s.answers,
+                                       "rows": [r.model_dump() for r in b.rows], "apply": res_map,
+                                       "report": report.model_dump(), "llm": s.client.log})
+    downloads.append(("audit.json", "Audit trail (JSON)"))
+    st["downloads"] = [{"file": f, "label": l} for f, l in downloads]
+    st["applied"] = True
+    return _state(st)
+
+
+@app.get("/api/session/{sid}/render/{which}")
+def render(sid: str, which: str, dpi: int = 72):
+    st = _get(sid)
+    d: Path = st["dir"]
+    if which == "diff":
+        p = d / "diff.png"
+        if not p.exists():
+            raise HTTPException(404, "Apply first")
+        return Response(p.read_bytes(), media_type="image/png")
+    src = d / ("v2.pdf" if which == "v2" else "v1.pdf")
+    if not src.exists():
+        raise HTTPException(404, "Not available yet")
+    dpi = max(36, min(dpi, 200))
+    cache = d / f"_{which}_{dpi}.png"
+    if not cache.exists() or cache.stat().st_mtime < src.stat().st_mtime:
+        pix = pymupdf.open(src)[0].get_pixmap(dpi=dpi, annots=False)
+        cache.write_bytes(pix.tobytes("png"))
+    return Response(cache.read_bytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/session/{sid}/download/{name}")
+def download(sid: str, name: str):
+    st = _get(sid)
+    if name not in {x["file"] for x in st.get("downloads", [])}:
+        raise HTTPException(404, "Not available")
+    return FileResponse(st["dir"] / name, filename=f"{st['title'].replace(' ', '_')}_{name}")
+
+
+@app.exception_handler(Exception)
+async def errors(request, exc):
+    if isinstance(exc, HTTPException):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    return JSONResponse({"detail": f"Something went wrong: {exc}"}, status_code=500)
+
+
+if WEB.exists():
+    app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
