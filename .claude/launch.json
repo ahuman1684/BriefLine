@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {"name": "briefline", "runtimeExecutable": ".venv/bin/uvicorn", "runtimeArgs": ["briefline.server:app", "--port", "8765"], "port": 8765}
+  ]
+}

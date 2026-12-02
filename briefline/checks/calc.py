@@ -134,7 +134,9 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
     # --- content sheet vs artwork
     if sheet:
         f = sheet.get("UPC / Barcode")
-        if f and re.sub(r"\D", "", f.value):
+        if f and len(re.sub(r"\D", "", f.value)) < 12:
+            _f(F, "UPC check digit", "review", f"No GTIN yet in the content sheet (“{f.value}”)", evidence=f"Content sheet {f.cell}")
+        elif f:
             ok, cd = upc_check_digit(f.value)
             _f(F, "UPC check digit", "pass" if ok else "fail",
                f"UPC {f.value} check digit is valid" if ok else f"UPC {f.value} check digit should be {cd}",

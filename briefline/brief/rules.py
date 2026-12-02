@@ -229,7 +229,7 @@ class Builder:
         if pct:
             self.ask(f"quid:{c.id}", "missing",
                      f"The label declares “{old_item}”. What percentage of {new_name.lower()} goes into the new recipe?",
-                     [f"{pct}%", "A different percentage (type it)"],
+                     ["Not known yet: mark TBC and block print", "Type the percentage (e.g. 5%)"],
                      evidence=f"{ing.location}: “{old_item}”", affects=[r.id])
         for n in near:
             self.near_miss.append(KeepItem(element="Ingredient list", text=items[n], location=ing.location,

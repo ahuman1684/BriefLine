@@ -244,7 +244,8 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
     changed = {e.id for e in art2.elements if any(
         ar.rect and pymupdf.Rect(ar.rect).intersects(pymupdf.Rect(e.bbox)) for ar in results)}
     cv_after, barcode = cv_checks(v2, art2, None)
-    key = lambda f: (f.check, re.sub(r"[\d.]+", "#", f.message))
+    # the same check on the same subject failing before and after is "still failing", not new
+    key = lambda f: (f.check, f.message.split(":")[0] if ":" in f.message[:40] else "")
     bf = {key(f) for f in before if f.status == "fail"}
     af = {key(f) for f in after if f.status == "fail"}
     resolved = sorted({f.message for f in before if f.status == "fail" and key(f) not in af})
