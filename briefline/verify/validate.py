@@ -148,7 +148,7 @@ def sheet_after(sheet: ContentSheet | None, rows: list[BriefRow]) -> ContentShee
 
 def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[ApplyResult],
            sheet: ContentSheet | None) -> tuple[Report, Artwork]:
-    art2 = read_artwork(v2)
+    art2 = read_artwork(v2, ocr="force" if art1.raster else "auto")  # raster: verify what is actually visible
     res = {r.row_id: r for r in results}
     text2 = " ".join(d.norm(e.text) for e in art2.elements if not e.hidden)
     checks: list[RowCheck] = []
@@ -209,6 +209,9 @@ def verify(v1: str, v2: str, art1: Artwork, rows: list[BriefRow], results: list[
             if hits:
                 c.append(f"Touches {hits[0].kind.replace('_', ' ')} “{hits[0].text[:30]}”")
                 status = "needs_designer" if status == "verified" else status
+        if art1.raster and r.apply_mode != "note_only":
+            c.append("Image artwork: applied as a patch; re-make in the native file")
+            status = "needs_designer" if status == "verified" else status
         if ar.mode in ("stand_in_font", "partial_stand_in"):
             c.append("Stand-in font used: re-set in the original typeface")
             status = "needs_designer" if status == "verified" else status

@@ -137,11 +137,15 @@ def _panel_rect(art: Artwork, el: Element) -> pymupdf.Rect:
     return r + (SAFE_MARGIN, SAFE_MARGIN, -SAFE_MARGIN, -SAFE_MARGIN)
 
 
-def _free_box(seed: pymupdf.Rect, panel: pymupdf.Rect, obstacles: list[pymupdf.Rect], align: str) -> pymupdf.Rect:
-    """Grow the seed box sideways and downward until it touches an obstacle or the safe panel edge."""
+def _free_box(seed: pymupdf.Rect, panel: pymupdf.Rect, obstacles: list[pymupdf.Rect], align: str,
+              ink=None) -> pymupdf.Rect:
+    """Grow the seed box sideways and downward until it touches an obstacle or the safe panel edge.
+    `ink(rect)` (image artwork) reports printed pixels in a rect outside the seed."""
     box = pymupdf.Rect(seed)
 
     def blocked(r):
+        if ink is not None and ink(r, seed):
+            return True
         return any(r.intersects(o) and (r & o).get_area() > 0.5 for o in obstacles)
 
     step = 2.0
@@ -259,13 +263,23 @@ class Applier:
                 for ln in lines:
                     text_rects.append(pymupdf.Rect(ln.bbox) + (0.2, 0.2, -0.2, -0.2))
                 plans.append((r, el, lines))
+            elif r.apply_mode == "replace_in_paragraph" and self.art.raster:
+                self.results.append(ApplyResult(r.id, "marked_only", "Image artwork: paragraph edits are given to the designer "
+                                                "as a marked instruction (OCR paragraphs are not reliable enough to re-set)",
+                                                rect=tuple(el.bbox)))
+                continue
             elif r.apply_mode == "replace_in_paragraph":
                 for ln in el.lines:
                     text_rects.append(pymupdf.Rect(ln.bbox) + (0.2, 0.2, -0.2, -0.2))
                 plans.append((r, el, None))
-        # phase 1+2: byte-preserving removal (see surgery.py); no page-wide content rewrite
-        from .surgery import remove_in_rects
-        self.removed = remove_in_rects(self.doc, self.page, text_rects, clear_rects)
+        if self.art.raster:
+            # image artwork: there are no text operators to remove, so cover the old copy with a patch
+            # in the sampled local background colour (flagged for the designer)
+            self.removed = {"patches": self._patch(text_rects + clear_rects)}
+        else:
+            # phase 1+2: byte-preserving removal (see surgery.py); no page-wide content rewrite
+            from .surgery import remove_in_rects
+            self.removed = remove_in_rects(self.doc, self.page, text_rects, clear_rects)
         # phase 3: set new content (paragraph edits for one element are merged)
         para_done: set[str] = set()
         for r, el, extra in plans:
@@ -281,6 +295,51 @@ class Applier:
                 self.results.extend(self._paragraph(group, el, replaced_ids))
         self.doc.save(out_pdf, garbage=3, deflate=True)
         return self.results
+
+    def _ink_test(self):
+        """Free space on image artwork = pixels that match the background around the old copy."""
+        import numpy as np
+        if not hasattr(self, "_ink_img"):
+            src = pymupdf.open(self.src)[0]
+            pix = src.get_pixmap(dpi=50, colorspace=pymupdf.csGRAY)
+            self._ink_img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).astype(int)
+        img, k = self._ink_img, 50 / 72
+
+        def ink(r: pymupdf.Rect, seed: pymupdf.Rect) -> bool:
+            x0, y0, x1, y1 = [int(v * k) for v in r]
+            sx0, sy0, sx1, sy1 = [int(v * k) for v in seed]
+            region = img[max(0, y0):y1 + 1, max(0, x0):x1 + 1].copy()
+            if region.size == 0:
+                return True
+            # ignore the seed (the copy being replaced)
+            region[max(0, sy0 - y0):max(0, sy1 - y0 + 1), max(0, sx0 - x0):max(0, sx1 - x0 + 1)] = -1
+            vals = region[region >= 0]
+            if vals.size == 0:
+                return False
+            ring = img[max(0, sy0 - 2):sy1 + 3, max(0, sx0 - 2):sx1 + 3]
+            bg = np.median(np.concatenate([ring[0], ring[-1]])) if ring.size else 255
+            return bool((np.abs(vals - bg) > 40).mean() > 0.01)
+        return ink
+
+    def _patch(self, rects) -> int:
+        import numpy as np
+        dpi = 100
+        pix = self.page.get_pixmap(dpi=dpi)
+        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3].astype(int)
+        k = dpi / 72
+        fills = []
+        for r in rects:
+            r = pymupdf.Rect(r) + (-1.2, -1.2, 1.2, 1.2)
+            o = r + (-3, -3, 3, 3)
+            x0, y0, x1, y1 = [int(v * k) for v in o]
+            ix0, iy0, ix1, iy1 = [int(v * k) for v in r]
+            ring = np.concatenate([img[max(0, y0):iy0, max(0, x0):x1].reshape(-1, 3), img[iy1:y1, max(0, x0):x1].reshape(-1, 3),
+                                   img[iy0:iy1, max(0, x0):ix0].reshape(-1, 3), img[iy0:iy1, ix1:x1].reshape(-1, 3)])
+            c = np.median(ring, axis=0) / 255 if len(ring) else np.array([1, 1, 1])
+            fills.append((r, tuple(float(v) for v in c)))
+        for r, c in fills:
+            self.page.draw_rect(r, color=None, fill=c, overlay=True)
+        return len(fills)
 
     def _row_rect(self, r: BriefRow):
         if r.apply_params.get("bbox"):
@@ -299,6 +358,9 @@ class Applier:
     # ------------------------------------------------------------ operations
     def _placeholder(self, r: BriefRow, el: Element, rect: pymupdf.Rect) -> ApplyResult:
         label = r.apply_params.get("label", "")
+        if self.art.raster and not label:
+            return ApplyResult(r.id, "cleared", "Covered with a background patch; the designer should remove it in the native file",
+                               rect=tuple(rect), touched=[tuple(rect)])
         if label:
             box = pymupdf.Rect(el.bbox)
             shape = self.page.new_shape()
@@ -332,7 +394,7 @@ class Applier:
         keep_lines = [l for l in el.lines if l not in lines]
         obstacles = _obstacles(self.page, self.art, {el.id}, old_rect) + [_core(l.bbox) for l in keep_lines]
         panel = _container(self.page, old_rect, _panel_rect(self.art, el))
-        box = _free_box(old_rect, panel, obstacles, align)
+        box = _free_box(old_rect, panel, obstacles, align, self._ink_test() if self.art.raster else None)
         size, out_lines = size0, []
         while size >= MIN_SIZE:
             ratio = size / size0

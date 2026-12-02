@@ -26,6 +26,9 @@ CLAIM_PHRASES = [
     "NON-GMO", "VEGAN", "KETO", "LOW FAT", "SUGAR FREE",
 ]
 NET_RE = re.compile(r"^\s*(net\s*wt\.?\s*)?\d+(?:[.,]\d+)?\s?(g|kg|oz|lb|ml|l)\b", re.I)
+NFP_RE = re.compile(r"Nutrition Facts|servings per container|Serving size|Amount per serving|Daily Value|Total Fat|"
+                    r"Saturated Fat|Cholesterol|Sodium|Total Carbohydrate|Dietary Fiber|Total Sugars|Added Sugars|"
+                    r"Vitamin D|Calcium|Iron \d|Potassium", re.I)
 BADGE_RE = re.compile(r"^(calories|fat|saturates|sugars|salt|energy)\b|^\d+(\.\d+)?\s?(g|kj|kcal|%)", re.I)
 
 
@@ -171,9 +174,9 @@ def _is_guide(span, guide_boxes) -> bool:
     return any(_inside(c, box, 0.5) and span["font"].split("+")[-1] == font.split("+")[-1] for box, font in guide_boxes)
 
 
-def _read_blocks(page: pymupdf.Page, guide_boxes, design_spans) -> list[_Block]:
-    flags = pymupdf.TEXTFLAGS_DICT | pymupdf.TEXT_INHIBIT_SPACES
-    raw = page.get_text("dict", flags=flags)
+def _read_blocks(page: pymupdf.Page, guide_boxes, design_spans, textpage=None) -> list[_Block]:
+    flags = pymupdf.TEXTFLAGS_DICT | (0 if textpage else pymupdf.TEXT_INHIBIT_SPACES)
+    raw = page.get_text("dict", flags=flags, textpage=textpage) if textpage else page.get_text("dict", flags=flags)
     blocks: list[_Block] = []
     for b in raw["blocks"]:
         if b["type"] != 0:
@@ -351,9 +354,11 @@ def _classify(text: str, blk: _Block, nfp_box) -> str:
         return "ingredients"
     if up.startswith("ALLERGEN") or up.startswith("CONTAINS:"):
         return "allergen"
-    if up.startswith("DIETARY"):
+    if up.startswith("DIETARY INFO") or up.startswith("SUITABLE FOR"):
         return "dietary"
     if nfp_box and _inside(_center(blk.bbox), nfp_box) and "arial" in blk.font.lower():
+        return "nfp"
+    if blk.font == "OCR" and NFP_RE.search(t):
         return "nfp"
     if BADGE_RE.match(t) and blk.size <= 10.5 and len(t) < 30 and not up.startswith("NET"):
         return "nutrition_badge"
@@ -400,17 +405,132 @@ def _barcode(page: pymupdf.Page):
 
 # --------------------------------------------------------------------------------- public API
 
-def read_artwork(path: str) -> Artwork:
+def is_raster(page: pymupdf.Page, design_spans) -> bool:
+    """An image-only page (a photo or a flattened export): no real text, images cover most of the page."""
+    if len(design_spans) >= 3:
+        return False
+    area = page.rect.width * page.rect.height
+    covered = sum(pymupdf.Rect(i["bbox"]).get_area() for i in page.get_image_info())
+    return covered >= 0.5 * area
+
+
+def _ocr_lines(page: pymupdf.Page, dpi: int = 300) -> list[_Block]:
+    """OCR for image-only artwork: tesseract in sparse-text mode (psm 11) finds words anywhere on a busy
+    pack; low-confidence words are dropped; lines and paragraphs are rebuilt from word geometry."""
+    import csv
+    import io
+    import shutil
+    import subprocess
+    import tempfile
+
+    exe = shutil.which("tesseract")
+    if not exe:
+        raise RuntimeError("Image artwork needs the tesseract OCR engine, which is not installed on this server.")
+    k = 72.0 / dpi
+    with tempfile.TemporaryDirectory() as tmp:
+        png = f"{tmp}/p.png"
+        page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).save(png)
+        out = subprocess.run([exe, png, "-", "--psm", "11", "-l", "eng", "tsv"], capture_output=True, text=True, timeout=120)
+    words = []
+    for r in csv.DictReader(io.StringIO(out.stdout), delimiter="\t", quoting=csv.QUOTE_NONE):
+        t = (r.get("text") or "").strip()
+        try:
+            conf = float(r.get("conf") or -1)
+        except ValueError:
+            continue
+        if r.get("level") != "5" or not t or conf < 60 or not re.search(r"[A-Za-z0-9]", t):
+            continue
+        x, y, w, h = (int(r[c]) * k for c in ("left", "top", "width", "height"))
+        if h < 3 or h > 120:
+            continue
+        words.append({"t": t, "b": (x, y, x + w, y + h), "h": h, "conf": conf})
+    # words -> lines: same baseline band, small horizontal gap
+    words.sort(key=lambda w: (round((w["b"][1] + w["b"][3]) / 2 / 3), w["b"][0]))
+    lines: list[list[dict]] = []
+    for w in sorted(words, key=lambda w: w["b"][0]):
+        cy = (w["b"][1] + w["b"][3]) / 2
+        best = None
+        for ln in lines:
+            last = ln[-1]
+            lcy = (last["b"][1] + last["b"][3]) / 2
+            hh = max(last["h"], w["h"])
+            # justified text has wide word gaps; columns are separated by much wider ones
+            if abs(cy - lcy) < 0.45 * hh and -0.2 * hh <= w["b"][0] - last["b"][2] < 2.6 * hh and abs(w["h"] - last["h"]) < 0.6 * hh:
+                best = ln
+                break
+        (best.append(w) if best is not None else lines.append([w]))
+    blocks = []
+    for ln in lines:
+        alnum = sum(ch.isalnum() for w in ln for ch in w["t"])
+        if alnum < 3 and not any(re.search(r"\d", w["t"]) for w in ln):
+            continue  # stray glyphs from artwork, not copy
+        bb = _union([w["b"] for w in ln])
+        hmed = statistics.median(w["h"] for w in ln)
+        size = round(hmed * 1.05, 2)
+        text = " ".join(w["t"] for w in ln)
+        line = Line(text=text, bbox=bb, origin_y=bb[3] - 0.18 * hmed, font="OCR", size=size, color=0,
+                    spans=[(text, "OCR")])
+        blocks.append(_Block(lines=[line], font="OCR", size=size, color=0))
+    # lines -> paragraphs: stacked, aligned left edge or overlapping, similar size
+    blocks.sort(key=lambda b: (b.bbox[1], b.bbox[0]))
+    merged: list[_Block] = []
+    for b in blocks:
+        tgt = None
+        for m in merged:
+            mb, bb = m.bbox, b.bbox
+            last = m.lines[-1]
+            gap = bb[1] - last.bbox[3]
+            similar = abs(m.size - b.size) < 0.3 * m.size
+            aligned = abs(bb[0] - mb[0]) < 0.8 * m.size or (min(mb[2], bb[2]) - max(mb[0], bb[0])) > 0.5 * (bb[2] - bb[0])
+            if similar and aligned and -0.2 * m.size <= gap < 0.9 * m.size:
+                tgt = m
+                break
+        if tgt:
+            tgt.lines.extend(b.lines)
+        else:
+            merged.append(b)
+    return merged
+
+
+def _ink_colours(page: pymupdf.Page, blocks: list[_Block]):
+    """OCR text has no colour; sample the ink colour from the pixels (farthest from the local background)."""
+    import numpy as np
+    pix = page.get_pixmap(dpi=100)
+    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3].astype(int)
+    k = 100 / 72
+    for b in blocks:
+        for ln in b.lines:
+            x0, y0, x1, y1 = [int(v * k) for v in ln.bbox]
+            crop = img[max(0, y0):max(y0 + 1, y1), max(0, x0):max(x0 + 1, x1)].reshape(-1, 3)
+            if len(crop) < 4:
+                continue
+            bg = np.median(crop, axis=0)
+            dist = np.abs(crop - bg).sum(axis=1)
+            ink = crop[dist >= np.percentile(dist, 85)]
+            c = np.median(ink, axis=0).astype(int) if len(ink) else np.array([0, 0, 0])
+            ln.color = int(c[0]) << 16 | int(c[1]) << 8 | int(c[2])
+        b.color = b.lines[0].color
+
+
+def read_artwork(path: str, ocr: str = "auto") -> Artwork:
+    """ocr: "auto" (OCR image-only pages), "force" (OCR the rendered page, used to verify raster edits)."""
     doc = pymupdf.open(path)
     page = doc[0]
     guide_boxes, guide_labels, design_spans = _guide_boxes(page)
+    raster = ocr == "force" or (ocr == "auto" and is_raster(page, design_spans))
     panels = _detect_panels(page, guide_labels)
-    blocks = _read_blocks(page, guide_boxes, design_spans)
-    blocks = _dedupe(blocks)
-    blocks = _merge_arcs(blocks)
-    blocks = _merge_stacked(blocks)
-    blocks = _merge_badges(blocks)
-    _mark_hidden(page, blocks)
+    if raster:
+        blocks = _ocr_lines(page)
+        _ink_colours(page, blocks)
+        blocks = _merge_badges(blocks)
+    else:
+        blocks = _read_blocks(page, guide_boxes, design_spans)
+        blocks = _dedupe(blocks)
+        blocks = _merge_arcs(blocks)
+        blocks = _merge_stacked(blocks)
+        blocks = _merge_badges(blocks)
+    if not raster:
+        _mark_hidden(page, blocks)
 
     nfp_head = next((b for b in blocks if b.text.startswith("Nutrition Facts") and not b.hidden), None)
     nfp_box = None
@@ -451,7 +571,8 @@ def read_artwork(path: str) -> Artwork:
     elements.sort(key=lambda e: (order.get(e.panel, 99), e.bbox[1], e.bbox[0]))
     for i, e in enumerate(elements, 1):
         e.id = f"E{i:02d}"
-    return Artwork(path=path, width=page.rect.width, height=page.rect.height, panels=panels, elements=elements)
+    return Artwork(path=path, width=page.rect.width, height=page.rect.height, panels=panels, elements=elements,
+                   raster=raster)
 
 
 def render_png(path: str, dpi: int = 72, clip=None) -> bytes:

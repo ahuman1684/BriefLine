@@ -51,6 +51,7 @@ class Artwork(BaseModel):
     height: float
     panels: list[Panel]
     elements: list[Element]
+    raster: bool = False  # True when the artwork is an image (text read by OCR, edits are patches)
 
     def by_id(self, eid: str) -> Optional[Element]:
         return next((e for e in self.elements if e.id == eid), None)
