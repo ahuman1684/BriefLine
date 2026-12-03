@@ -346,6 +346,8 @@ const TIPS = {
     "Toys with small parts need the choking-hazard warning (16 CFR 1500.19).",
     "Products with button or coin batteries need the Reese’s Law warning (16 CFR 1263)."],
 };
+const UP_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"/><path d="M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>`;
+const upRow = (has, what) => `<div class="up"><span class="upi">${UP_ICON}</span><span>${has ? "Replace" : "Upload"} ${what}</span><span class="muted tiny">or drop it here</span></div>`;
 const STAGE_ICON = { pending: "", running: "", done: "✓", warn: "!", skipped: "–", error: "✕" };
 
 async function analyse() {
@@ -538,14 +540,19 @@ function viewHome(m) {
       <div class="composer-b">
         <div class="composer-files">
           <label class="fdrop" id="dArt"><div class="lab">Artwork <span class="muted tiny">PDF, AI, SVG, PNG, JPG, TIFF</span></div>
-            <div class="ph" style="${artThumb ? `background-image:url(${artThumb})` : ""}">${artThumb ? "" : "Drop a file or click"}</div>
+            <div class="ph" style="${artThumb ? `background-image:url(${artThumb})` : ""}">${artThumb
+              ? `<span class="ph-up">${UP_ICON}<b>${S.files.artwork ? "Replace" : "Upload your"} artwork</b></span>`
+              : `<span class="ph-empty">${UP_ICON}<b>Drop a file or click to upload</b></span>`}</div>
             <div class="nm">${esc(artName)}</div>
+            ${upRow(!!S.files.artwork, "artwork")}
             <input type="file" id="hArt" accept="application/pdf,.ai,.svg,image/png,image/jpeg,image/webp,image/tiff" hidden></label>
           <label class="fdrop" id="dSheet"><div class="lab">Content sheet <span class="muted tiny">XLSX, CSV, JSON · optional</span></div>
             <div class="nm">${esc(S.files.sheet?.name || (S.files.artwork ? "None (optional)" : sel ? `Approved content for ${sel.record_id}` : pack ? (pack.id === "shoebox" ? "AeroPace 3 product sheet (sample)" : "None (optional)") : "Berry Crunch content sheet (sample)"))}</div>
+            ${upRow(!!S.files.sheet, "content sheet")}
             <input type="file" id="hSheet" accept=".xlsx,.xlsm,.csv,.json" hidden></label>
           ${S.mode === "revise" ? `<label class="fdrop" id="dReq"><div class="lab">Request file <span class="muted tiny">EML, DOCX, PDF, TXT · optional</span></div>
             <div class="nm">${esc(S.files.request?.name || "Or drop the e-mail itself: attachments become the artwork and sheet")}</div>
+            ${upRow(!!S.files.request, "request file")}
             <input type="file" id="hReq" accept=".eml,.msg,.docx,.pdf,.txt,.md,.html" hidden></label>` : ""}
           ${S.files.artwork || S.files.sheet || S.files.request || sel || pack ? `<button class="btn ghost small" id="resetFiles">↺ Back to the sample carton</button>` : ""}
         </div>
