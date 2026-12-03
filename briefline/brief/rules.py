@@ -442,6 +442,9 @@ class Builder:
             self.ask(f"ing_missing:{c.id}", "conflict", "No ingredient list was found on the artwork.", ["Point me to it"])
             return
         header, items = d.split_ingredients(ing.text)
+        pct_only = re.fullmatch(r"\s*\d+(?:\.\d+)?\s*%\s*", c.old_text or "") and re.fullmatch(r"\s*\d+(?:\.\d+)?\s*%\s*", c.new_text or "")
+        if pct_only:  # "Oat flakes go from 79% to 72%": the ingredient is named in the quote, not in old_text
+            return self.ingredient_percent(c, ing, items)
         idx, score, near = d.match_item(items, c.old_text)
         if idx < 0 or score < 0.25:
             self.ask(f"ing_notfound:{c.id}", "conflict",
@@ -515,6 +518,35 @@ class Builder:
                          location=f"Content sheet, cell {f.cell}", reason="Keep the product record in sync.",
                          source_kind="email", source_ref=c.quote, origin="knock_on", rule_id="SHEET-SYNC",
                          change_id=c.id, apply_mode="sheet_only", apply_params={"ref": f"{f.sheet}!{f.cell}", "value": new})
+
+    def ingredient_percent(self, c: RequestedChange, ing: Element, items: list[str]):
+        """A declared percentage changes (QUID); the item is the one the quote names and that carries the old figure."""
+        old_p = re.sub(r"\s", "", c.old_text)
+        name_part = re.sub(r"\d+(?:\.\d+)?\s*%|\b(go(es)?|from|to|of|the|recipe|now|is|are|change[sd]?)\b", " ", c.quote, flags=re.I)
+        cands = [i for i, it in enumerate(items) if old_p in re.sub(r"\s", "", it)] or list(range(len(items)))
+        idx, score, _ = d.match_item([items[i] for i in cands], name_part)
+        if idx < 0:
+            self.ask(f"ing_notfound:{c.id}", "conflict", f"Which ingredient goes from {c.old_text} to {c.new_text}?",
+                     [it for it in items if "%" in it][:6] or items[:6], evidence=f"Ingredient list at {ing.location}")
+            return
+        item = items[cands[idx]]
+        m = re.search(re.escape(c.old_text.strip()).replace("\\ ", r"\s*"), item) or re.search(r"\d+(?:\.\d+)?\s*%", item)
+        new_item = item[:m.start()] + c.new_text.strip() + item[m.end():]
+        self.row(element="Ingredient list", current=item, new=new_item, location=f"{ing.location} (item {cands[idx] + 1} of {len(items)})",
+                 reason=f"Declared percentage change. {self.ing_rule()}; check the order still holds.",
+                 source_kind="email", source_ref=c.quote, change_id=c.id, element_ids=[ing.id], apply_mode="replace_in_paragraph",
+                 apply_params={"old": item, "new": new_item}, confidence="high" if score > 0.4 else "medium")
+        if self.sheet:
+            f = self.sheet.get("Ingredient List")
+            if f and item.split("(")[0].strip().lower() in f.value.lower():
+                base = re.escape(item.split("(")[0].strip())
+                val = re.sub(base + r"\s*\(\s*\d+(?:\.\d+)?\s*%\s*\)", item.split("(")[0].strip() + f" ({c.new_text.strip()})", f.value,
+                             count=1, flags=re.I)
+                if val != f.value:
+                    self.row(element="Content sheet: Ingredient List", current=f.value, new=val, location=f"Content sheet, cell {f.cell}",
+                             reason="Keep the product record in sync.", source_kind="email", source_ref=c.quote, origin="knock_on",
+                             rule_id="SHEET-SYNC", change_id=c.id, apply_mode="sheet_only", apply_params={"ref": f"{f.sheet}!{f.cell}", "value": val})
+        self._recipe_knockons(c, item, new_item)
 
     def ingredient_add(self, c: RequestedChange):
         ing = next(iter(self.art.of_kind("ingredients")), None)

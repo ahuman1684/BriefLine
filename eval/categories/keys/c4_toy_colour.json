@@ -1,0 +1,13 @@
+{"artwork": "samples/categories/PebblePals_RoboBuddy_ToyBox.pdf", "category": "general",
+ "rows": [
+  {"label": "Front colour field", "current": "Colour: OCEAN BLUE", "new": "Colour: ROCKET RED"},
+  {"label": "Side panel colour", "current": "Robo Buddy . OCEAN BLUE|Robo Buddy · OCEAN BLUE", "new": "ROCKET RED"},
+  {"label": "Front age grade", "current": "^Ages 3\\+$", "new": "Ages 5\\+"},
+  {"label": "Side panel age grade", "current": "Dance mode", "new": "Ages 5\\+"},
+  {"label": "New GTIN for the colour variant", "element": "GTIN"}
+ ],
+ "questions": [{"label": "GTIN supplier", "text": "GTIN"}],
+ "must_not": [{"label": "Choking warning age not rewritten", "current": "CHOKING HAZARD", "new": "under 5"},
+              {"label": "No Nutrition Facts row", "element": "Nutrition"}],
+ "findings": [{"label": "Button cells without the ingestion warning", "check": "battery warning", "message": "ingestion"},
+              {"label": "Bluetooth without FCC line", "check": "FCC", "message": "FCC"}]}

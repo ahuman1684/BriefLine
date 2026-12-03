@@ -148,7 +148,9 @@ Rules:
   other.
 - has_new_value: true only when the request states the new value or wording.
 - Greetings, sign-offs, timing and people are not asks; put useful context (deadlines, who supplies what)
-  in context_notes.
+  in context_notes. A sentence that only says someone will supply or confirm something later
+  ("Regulatory will confirm the NDC", "the new barcode follows next week") is context, not an ask,
+  unless it also says what to do on the pack now (e.g. "leave the barcode area empty").
 Never invent asks."""
 
 PLAN_TOOL = {
@@ -206,6 +208,9 @@ JUDGE_SYSTEM = """You review AI suggestions for a packaging revision brief befor
 For each suggestion decide:
 - keep: it names a real consequence of the requested changes, supported by the element text it cites.
 - drop: it repeats another row, is generic advice, invents values, or does not follow from the changes.
+Drop any suggestion that rewrites a mandatory warning or regulated statement to follow a marketing change
+(for example changing "Not for children under 3 yrs." because the age grade changed): that wording is fixed
+by regulation, not by the product team.
 Give a one-line reason. Be strict: a designer's time is expensive, but never drop a real regulatory risk."""
 
 JUDGE_TOOL = {

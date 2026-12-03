@@ -22,14 +22,15 @@ const KIND_COLOR = {
 };
 const ORIGIN_LABEL = { requested: "Requested", knock_on: "Knock-on", ai_suggestion: "AI suggestion" };
 const S = {
-  st: null, step: "inputs", sel: null, filter: "all", samples: [], sample: null, files: { artwork: null, sheet: null },
+  st: null, step: "inputs", sel: null, filter: "all", samples: [], sample: null, files: { artwork: null, sheet: null, request: null },
   health: null, chat: {}, vt: {}, signed: {}, editing: false, compare: 55, layer: "after", busy: false, lowerTab: "keep",
   page: "home", mode: "revise", sampleProduct: null, products: [], heroCut: 62, packs: [], samplePack: null, category: "auto",
 };
 const CATEGORIES = [["auto", "Auto-detect product type"], ["food", "Food & beverage"], ["cosmetics", "Cosmetics & fragrance"],
-  ["pharma", "Pharmaceutical"], ["general", "General merchandise"]];
+  ["pharma", "Pharmaceutical"], ["supplements", "Dietary supplements"], ["household", "Household chemicals"], ["general", "General merchandise"]];
 const CAT_RULES = { food: "21 CFR 101 · FALCPA · GS1", cosmetics: "21 CFR 701 · MoCRA · GS1", pharma: "21 CFR 201 · NDC · DSCSA · GS1",
-  general: "Country of origin · GS1 variants" };
+  supplements: "21 CFR 101.36 · 101.93 · GS1", household: "FHSA 16 CFR 1500 · FIFRA · GS1",
+  general: "Country of origin · CPSC · FCC · GS1 variants" };
 
 // ------------------------------------------------------------------ api
 async function api(path, { method = "GET", json, form } = {}) {
@@ -322,39 +323,133 @@ function viewInputs(m) {
   $("#analyse").onclick = analyse;
 }
 
+const TIPS = {
+  any: ["A single pack-size change can touch the net quantity, servings, the barcode and the carton itself.",
+    "GS1 rules: a new net content, colour or size is a new GTIN, even when the design barely changes.",
+    "The engine edits only the drawing instructions of approved rows; a pixel diff proves nothing else moved.",
+    "Every AI suggestion starts unapproved. Code checks each quote, element id and cell the model returns.",
+    "Text hidden under artwork is still in the PDF. BriefLine finds it from the drawing order."],
+  food: ["US labels state net quantity in metric and US units, in the bottom 30% of the front panel (21 CFR 101.105).",
+    "Ingredients are listed by weight, highest first (21 CFR 101.4). Add one and its position matters.",
+    "Nine major allergens must be declared since the FASTER Act added sesame in 2023."],
+  cosmetics: ["Since MoCRA (2022), US cosmetics labels need a contact for adverse-event reports.",
+    "Cosmetic ingredients go in descending order; those at 1% or less may follow in any order (21 CFR 701.3).",
+    "Liquids declare fluid ounces: 50 mL is 1.69 fl oz, often printed as 1.7."],
+  pharma: ["A new strength is a new NDC product code; a new pack size is a new package code (21 CFR 207.35).",
+    "A US drug UPC usually carries the NDC: 3 + the ten NDC digits + a check digit.",
+    "Prescription labels carry “Rx only” (21 CFR 201.100(b)(1))."],
+  supplements: ["Supplements carry a Supplement Facts panel (21 CFR 101.36), not Nutrition Facts.",
+    "Structure/function claims need the FDA disclaimer (21 CFR 101.93)."],
+  household: ["FHSA labels need a signal word (DANGER, WARNING or CAUTION) and “Keep out of reach of children”.",
+    "Disinfectant claims (“kills 99.9% of germs”) make it a pesticide: an EPA Reg. No. is required."],
+  general: ["Imported goods are marked with their country of origin (19 CFR 134).",
+    "Toys with small parts need the choking-hazard warning (16 CFR 1500.19).",
+    "Products with button or coin batteries need the Reese’s Law warning (16 CFR 1263)."],
+};
+const STAGE_ICON = { pending: "", running: "", done: "✓", warn: "!", skipped: "–", error: "✕" };
+
 async function analyse() {
   const email = (S.emailText ?? $("#email")?.value ?? "").trim();
   const mode = S.mode;
-  if (mode === "revise" && email.length < 10) return toast("Describe the change, or paste the email from your product team.", true);
-  const steps = mode === "validate"
-    ? ["Reading vector text, fonts and layers (OCR for images)", "Detecting panels and hidden text", "Comparing with the approved content sheet",
-       "Decoding the barcode from its bars", "Measuring type size and contrast", "Applying the rule pack for this product type"]
-    : ["Reading vector text, fonts and layers (OCR for images)", "Detecting dieline panels and hidden text", "Recognising the product type",
-       "Extracting requested changes from the email", "Tracing knock-on changes (rules + LLM)", "Measuring fit and writing designer guidance"];
+  if (mode === "revise" && email.length < 10 && !S.files.request) return toast("Describe the change, or paste the email from your product team.", true);
   const ov = document.createElement("div");
-  ov.className = "loading";
-  ov.innerHTML = `<div class="box"><h3>Analysing the change</h3><div class="ticks">${steps.map((s) => `<div><i></i>${s}</div>`).join("")}</div></div>`;
+  ov.className = "runscreen";
+  ov.innerHTML = `<div class="rs-card">
+    <div class="rs-head"><div><div class="kicker">${mode === "validate" ? "Launch check" : "Revision analysis"}</div>
+      <h2>${mode === "validate" ? "Checking the artwork" : "Working through the change"}</h2>
+      <p class="muted small">Each step does one job: code where code can, one focused AI call where it cannot, and a code check after every AI answer.</p></div>
+      <div class="rs-meta"><b id="rsTime">0.0s</b><span id="rsCalls">0 AI calls</span><button class="btn ghost small" id="rsCancel">Cancel</button></div></div>
+    <div class="rs-bar"><i id="rsBar"></i></div>
+    <div class="rs-grid"><ol class="rs-stages" id="rsStages"><li class="muted small">Uploading…</li></ol>
+      <div class="rs-side"><div class="rs-art" id="rsArt"><div class="rs-ph">Reading the artwork…</div><span class="beam"></span></div>
+        <div class="rs-feed-h">Live findings</div><div class="rs-feed" id="rsFeed"></div>
+        <div class="rs-tip"><span class="chip outline">Did you know</span><p id="rsTip"></p></div></div></div></div>`;
   document.body.append(ov);
-  let i = 0;
-  const tick = () => { const d = $$(".ticks div", ov); d.forEach((x, k) => { x.className = k < i ? "ok" : k === i ? "on" : ""; }); };
-  tick();
-  const timer = setInterval(() => { if (i < steps.length - 1) { i++; tick(); } }, 650);
+  let cancelled = false, tipI = 0, cat = "any", artShown = false;
+  $("#rsCancel", ov).onclick = () => { cancelled = true; ov.remove(); toast("Cancelled. Nothing was changed."); };
+  const showTip = () => { const pool = [...(TIPS[cat] || []), ...TIPS.any]; $("#rsTip", ov).textContent = pool[tipI++ % pool.length]; };
+  showTip();
+  const tipTimer = setInterval(showTip, 5200);
+  const t0 = Date.now();
+  const clock = setInterval(() => { const el = $("#rsTime", ov); if (el) el.textContent = ((Date.now() - t0) / 1000).toFixed(1) + "s"; }, 100);
+  const seen = new Set();
+  // reveal at a readable pace even when a stage finishes in milliseconds (demo mode)
+  let shown = 0;
+  const openSet = new Set();
+  const paint = (p, sid) => {
+    const st = p.stages;
+    const isDone = (x) => ["done", "warn", "skipped", "error"].includes(x.status);
+    if (shown < st.length && isDone(st[shown])) shown++;  // reveal one finished stage per tick
+    const list = $("#rsStages", ov);
+    if (list.children.length !== st.length || list.querySelector(".small")) list.innerHTML = st.map(() => "<li></li>").join("");
+    st.forEach((x, i) => {
+      const status = i < shown ? x.status : i === shown ? "running" : "pending";
+      const open = i < shown && x.items?.length && (i === shown - 1 || openSet.has(i));
+      const meta = i < shown && x.status !== "skipped" ? `<span class="ms">${x.ms < 1000 ? x.ms + " ms" : (x.ms / 1000).toFixed(1) + " s"}${x.calls ? ` · ${x.calls} AI call${x.calls > 1 ? "s" : ""}` : ""}</span>` : "";
+      const html = `<span class="ic">${STAGE_ICON[status] ?? ""}</span>
+        <div><div class="t">${esc(x.title)}${meta}${i < shown && x.items?.length && !open ? `<span class="more">details</span>` : ""}</div>
+        <div class="a">${esc(i < shown ? x.summary || x.about : x.about)}</div>
+        ${open ? `<ul class="it">${x.items.slice(0, 6).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}</div>`;
+      const li = list.children[i];
+      const cls = `rs-st ${status}`;
+      if (li.className !== cls) li.className = cls;
+      if (li.dataset.h !== html) { li.innerHTML = html; li.dataset.h = html; }
+      li.onclick = () => { openSet.has(i) ? openSet.delete(i) : openSet.add(i); };
+      if (status === "running" && li.dataset.scrolled !== "1") { li.dataset.scrolled = "1"; li.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+    });
+    $("#rsBar", ov).style.width = `${Math.round((shown / st.length) * 100)}%`;
+    $("#rsCalls", ov).textContent = `${p.calls} AI call${p.calls === 1 ? "" : "s"} · ${p.tokens.toLocaleString()} tokens`;
+    const catSt = st.find((x) => x.id === "category");
+    if (catSt?.status === "done") {
+      const k = Object.entries({ food: "Food", cosmetics: "Cosmetics", pharma: "Pharma", supplements: "supplement", household: "Household", general: "General" })
+        .find(([, v]) => (catSt.summary || "").includes(v));
+      if (k) cat = k[0];
+    }
+    if (!artShown && st[0] && ["done", "warn"].includes(st[0].status)) {
+      artShown = true;
+      $("#rsArt", ov).innerHTML = `<img src="/api/session/${sid}/render/v1?dpi=40" alt="Artwork being analysed"><span class="beam"></span>`;
+    }
+    const revealed = new Set(st.slice(0, shown).map((x) => x.id));
+    for (const f of p.feed) {
+      const key = f.t + f.text;
+      if (seen.has(key) || (f.stage && !revealed.has(f.stage))) continue;  // a finding appears with its stage
+      seen.add(key);
+      const d = document.createElement("div");
+      d.className = "rs-f " + (f.kind || "");
+      d.innerHTML = `<span>${f.t.toFixed(1)}s</span>${esc(f.text)}`;
+      $("#rsFeed", ov).prepend(d);
+    }
+    return { all: shown >= st.length, behind: st.filter(isDone).length > shown };
+  };
   try {
     const f = new FormData();
     f.append("email", email);
     f.append("mode", mode);
+    f.append("stream", "1");
     if (S.sampleProduct && !S.files.artwork) f.append("sample_product", S.sampleProduct);
     if (S.samplePack && !S.files.artwork) f.append("sample_pack", S.samplePack);
     f.append("category", S.category || "auto");
     if (S.files.artwork) f.append("artwork", S.files.artwork);
     if (S.files.sheet) f.append("sheet", S.files.sheet);
-    const st = await api("/api/session", { method: "POST", form: f });
-    i = steps.length; tick();
-    await new Promise((r) => setTimeout(r, 350));
+    if (S.files.request) f.append("request_file", S.files.request);
+    const start = await api("/api/session", { method: "POST", form: f });
+    const sid = start.sid;
+    let last = start;
+    while (!cancelled) {
+      const v = paint(last.progress, sid);
+      if (last.job === "error") throw new Error(last.progress.error || "The analysis failed.");
+      if (last.job === "done" && v.all) break;
+      const catchUp = v.behind || last.job === "done";
+      await new Promise((r) => setTimeout(r, catchUp ? 280 : 650));
+      if (!catchUp) last = await api(`/api/session/${sid}/progress`);
+    }
+    if (cancelled) return;
+    const st = await api(`/api/session/${sid}`);
+    await new Promise((r) => setTimeout(r, 500));
     S.st = st; S.vt = {}; S.chat = {}; S.signed = {}; S.sel = null; S.renderTick = Date.now();
     go(mode === "validate" ? "launch" : "understand");
-  } catch (e) { toast(e.message, true); }
-  finally { clearInterval(timer); ov.remove(); }
+  } catch (e) { if (!cancelled) toast(e.message, true); }
+  finally { clearInterval(tipTimer); clearInterval(clock); ov.remove(); }
 }
 
 // ------------------------------------------------------------------ homepage
@@ -377,7 +472,9 @@ const FAQ = [
   ["What files can I use?", "Vector PDFs exported from packaging tools work best: text, fonts and layers are read exactly. Multi-page proofs are laid side by side. Images (PNG, JPG, WEBP, TIFF) are read with OCR; edits on images are applied as patches and flagged for the designer."],
   ["Does it change my original file?", "No. Approved rows are applied to a copy (draft v2). The engine edits only the drawing instructions inside each approved change; a pixel comparison proves nothing else on the file moved."],
   ["Where is AI used, and what if it is wrong?", "A language model reads the request, looks for knock-on effects the rules missed and writes designer instructions. Code checks every quote, element and cell it returns; its suggestions start unapproved and can never fail a check on their own."],
-  ["Is it only for food packs?", "No. The product type is detected from the pack and the content sheet (or chosen by you) and picks the rule pack: food, cosmetics and fragrance, pharmaceuticals, or general merchandise such as footwear and electronics. Reading, editing and verifying the artwork work the same for every carton, box or label."],
+  ["Is it only for food packs?", "No. The product type is detected from the pack and the content sheet (or chosen by you) and picks the rule pack: food, cosmetics and fragrance, pharmaceuticals, dietary supplements, household chemicals, or general merchandise such as footwear, toys and electronics. Conditional rules apply to any pack when their trigger is printed: button batteries, wireless devices, toys for small children, Prop 65, aerosols, germ-kill claims, recyclable and Made in USA claims, textile fibre content."],
+  ["What can I upload?", "Artwork as PDF, Illustrator (PDF-compatible), SVG or an image. The request as typed text, an e-mail file (.eml: its attachments become the artwork and the content sheet), a Word or PDF brief. Content sheets as Excel (label/value or table layout), CSV or JSON."],
+  ["Why does it take a few seconds?", "The work is split into small steps, each with one job and a code check after it, instead of one big prompt. You see every step, its result and its AI calls while it runs, and again in the workspace as an audit trail."],
   ["Which regulations does it check?", "US rules for the prototype. Food: net quantity (21 CFR 101.105), Nutrition Facts (101.9), ingredients (101.4), claims (101.60), allergens (FALCPA). Cosmetics: 21 CFR 701, warnings (740), MoCRA adverse-event contact. Pharma: NDC format and consistency (207.35), Rx only (201.100), lot and expiry (201.17), strength and quantity. Every pack: GS1 GTIN check digits and variant rules, country of origin. Summaries are for prototyping, not legal advice."],
   ["Can I check an artwork without changing it?", "Yes. Choose ‘Validate artwork’, upload the artwork and its approved content sheet, and get a launch check with every finding marked on the proof."],
   ["What happens to my files?", "They stay on this server for a few hours to build your results, then they are deleted. Nothing is shared with other users."],
@@ -400,7 +497,7 @@ function viewHome(m) {
       <p class="sub">Upload the current artwork and say what changed: a cereal carton, a perfume box, a shoe box or a drug carton. BriefLine finds every element on the pack that has to move, writes the designer's brief, applies the approved edits to the file, and checks the result against the rules for that product type and your approved content before it goes to print.</p>
       <div class="cta-row"><button class="btn primary big" data-home="start-revise">Start a revision ⟶</button>
         <button class="btn big" data-home="start-validate">Validate an artwork</button></div>
-      <div class="trustline"><span>Food, cosmetics, pharma, general goods</span><span>Vector PDFs and images</span><span>Every change traced to its source</span><span>AI proposes, code verifies</span></div>
+      <div class="trustline"><span>Food, cosmetics, pharma, supplements, household, any carton</span><span>Vector PDFs and images</span><span>Every change traced to its source</span><span>AI proposes, code verifies</span></div>
     </div>
     <div class="shot">
       <div class="frame"><div class="bar"><i></i><i></i><i></i></div><div class="img"><img src="assets/carton_hero.jpg" alt="Packaging dieline with review pins">
@@ -440,14 +537,17 @@ function viewHome(m) {
         <span class="muted small catrules">${S.category === "auto" ? "US rules · detected from the pack" : "US · " + CAT_RULES[S.category]}</span></div>
       <div class="composer-b">
         <div class="composer-files">
-          <label class="fdrop" id="dArt"><div class="lab">Artwork <span class="muted tiny">PDF, PNG, JPG</span></div>
+          <label class="fdrop" id="dArt"><div class="lab">Artwork <span class="muted tiny">PDF, AI, SVG, PNG, JPG, TIFF</span></div>
             <div class="ph" style="${artThumb ? `background-image:url(${artThumb})` : ""}">${artThumb ? "" : "Drop a file or click"}</div>
             <div class="nm">${esc(artName)}</div>
-            <input type="file" id="hArt" accept="application/pdf,image/png,image/jpeg,image/webp,image/tiff" hidden></label>
-          <label class="fdrop" id="dSheet"><div class="lab">Content sheet <span class="muted tiny">XLSX, optional</span></div>
+            <input type="file" id="hArt" accept="application/pdf,.ai,.svg,image/png,image/jpeg,image/webp,image/tiff" hidden></label>
+          <label class="fdrop" id="dSheet"><div class="lab">Content sheet <span class="muted tiny">XLSX, CSV, JSON · optional</span></div>
             <div class="nm">${esc(S.files.sheet?.name || (S.files.artwork ? "None (optional)" : sel ? `Approved content for ${sel.record_id}` : pack ? (pack.id === "shoebox" ? "AeroPace 3 product sheet (sample)" : "None (optional)") : "Berry Crunch content sheet (sample)"))}</div>
-            <input type="file" id="hSheet" accept=".xlsx" hidden></label>
-          ${S.files.artwork || S.files.sheet || sel || pack ? `<button class="btn ghost small" id="resetFiles">↺ Back to the sample carton</button>` : ""}
+            <input type="file" id="hSheet" accept=".xlsx,.xlsm,.csv,.json" hidden></label>
+          ${S.mode === "revise" ? `<label class="fdrop" id="dReq"><div class="lab">Request file <span class="muted tiny">EML, DOCX, PDF, TXT · optional</span></div>
+            <div class="nm">${esc(S.files.request?.name || "Or drop the e-mail itself: attachments become the artwork and sheet")}</div>
+            <input type="file" id="hReq" accept=".eml,.msg,.docx,.pdf,.txt,.md,.html" hidden></label>` : ""}
+          ${S.files.artwork || S.files.sheet || S.files.request || sel || pack ? `<button class="btn ghost small" id="resetFiles">↺ Back to the sample carton</button>` : ""}
         </div>
         <div class="composer-p">
           ${S.mode === "revise" ? `
@@ -482,12 +582,22 @@ function viewHome(m) {
     <p class="lead">Each step is engineering you can inspect. The language model only does what code cannot, and code checks everything it says.</p>
     <div class="steps5">
       <div class="s5"><div class="ic">${ICON.read}</div><h4>Read</h4><p>Vector text, fonts, colours, layers and drawing order straight from the PDF; panels from the dieline; OCR for images.</p></div>
-      <div class="s5"><div class="ic">${ICON.reason}</div><h4>Reason</h4><p>Rules as code trace every knock-on change; an LLM looks for what the rules missed, with every claim verified.</p></div>
+      <div class="s5"><div class="ic">${ICON.reason}</div><h4>Reason</h4><p>Twelve narrow steps: the request is split into asks, each ask checked for coverage, each change linked to a printed element, then rules, two independent AI critics and a judge.</p></div>
       <div class="s5"><div class="ic">${ICON.ask}</div><h4>Ask</h4><p>Only what's missing or conflicting, each question with its evidence and a recommended answer.</p></div>
       <div class="s5"><div class="ic">${ICON.apply}</div><h4>Apply</h4><p>Approved rows are typeset into the PDF in the pack's own fonts. Nothing else on the file changes.</p></div>
       <div class="s5"><div class="ic">${ICON.check}</div><h4>Validate</h4><p>The draft is re-read, pixel-diffed and checked against FDA, GS1 and the approved content.</p></div>
     </div>
   </div></section>
+
+  <section class="sec-tight"><div class="home-wrap"><div class="harness">
+    <div><div class="kicker">Under the hood</div><h3>Many small, checked jobs instead of one big prompt</h3>
+      <p class="muted">A single prompt that does everything fails in ways nobody can see. BriefLine splits the work so every step can be tested, timed and shown to you while it runs.</p></div>
+    <ol class="hsteps">${[["Plan", "Split the request into atomic asks, each with its verbatim quote", "AI"], ["Extract", "Typed changes with old and new values, the asks as a checklist", "AI"],
+      ["Coverage", "Every ask must become a change; a focused call repairs any gap", "code + AI"], ["Ground", "Search offers candidates, the model only picks among them", "code + AI"],
+      ["Rules", "Knock-ons with citations, per product type", "code"], ["Critics", "Regulatory and consistency reviews, each with its own brief", "AI"],
+      ["Judge", "Drops suggestions the artwork doesn't support", "AI"], ["Fit & verify", "Dry-run in the pack's fonts, then re-read and pixel-diff", "code"]]
+      .map(([t, d, w], i) => `<li><b>${i + 1}. ${t}</b><span>${d}</span><i class="chip ${w === "code" ? "outline" : "requested"}">${w}</i></li>`).join("")}</ol>
+  </div></div></section>
 
   <section class="sec" id="showcase"><div class="home-wrap split2">
     <div class="compare" id="cmp" style="--cut:${S.heroCut}%"><img src="assets/back_after.jpg" alt="Back panel after the approved changes"><img class="after" src="assets/back_before.jpg" alt="Back panel before">
@@ -571,27 +681,32 @@ function viewHome(m) {
     viewHome(m); $("#start").scrollIntoView({ block: "start" });
   };
   $("#hArt").onchange = (e) => pickArt(e.target.files[0]);
+  $("#hReq")?.addEventListener("change", (e) => { S.files.request = e.target.files[0] || null; if (S.files.request) { S.sampleProduct = null; S.samplePack = null; if (S.emailText == null) S.emailText = ""; } viewHome(m); $("#start").scrollIntoView({ block: "start" }); });
+  const rq = $("#dReq");
+  rq?.addEventListener("dragover", (e) => { e.preventDefault(); rq.classList.add("over"); });
+  rq?.addEventListener("dragleave", () => rq.classList.remove("over"));
+  rq?.addEventListener("drop", (e) => { e.preventDefault(); rq.classList.remove("over"); S.files.request = e.dataTransfer.files[0] || null; S.sampleProduct = null; S.samplePack = null; if (S.emailText == null) S.emailText = ""; viewHome(m); $("#start").scrollIntoView({ block: "start" }); });
   $("#hSheet").onchange = (e) => { S.files.sheet = e.target.files[0] || null; viewHome(m); $("#start").scrollIntoView({ block: "start" }); };
   const dz = $("#dArt");
   dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("over"); });
   dz.addEventListener("dragleave", () => dz.classList.remove("over"));
   dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("over"); pickArt(e.dataTransfer.files[0]); });
   $("#hPrompt")?.addEventListener("input", (e) => (S.emailText = e.target.value));
-  $$("[data-sample]").forEach((b) => (b.onclick = () => { S.sample = b.dataset.sample; S.emailText = null; S.sampleProduct = null; S.samplePack = null; S.files = { artwork: null, sheet: null }; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
+  $$("[data-sample]").forEach((b) => (b.onclick = () => { S.sample = b.dataset.sample; S.emailText = null; S.sampleProduct = null; S.samplePack = null; S.files = { artwork: null, sheet: null, request: null }; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
   $$("[data-mode]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.mode; viewHome(m); $("#start").scrollIntoView({ block: "start" }); }));
   $("#hCat").onchange = (e) => { S.category = e.target.value; $(".catrules").textContent = S.category === "auto" ? "US rules · detected from the pack" : "US · " + CAT_RULES[S.category]; };
   $$("[data-pack]").forEach((c) => (c.onclick = () => {
-    S.samplePack = c.dataset.pack; S.sampleProduct = null; S.files = { artwork: null, sheet: null }; S.emailText = null; S.category = "auto";
+    S.samplePack = c.dataset.pack; S.sampleProduct = null; S.files = { artwork: null, sheet: null, request: null }; S.emailText = null; S.category = "auto";
     viewHome(m); $("#start").scrollIntoView({ block: "start" });
     toast(S.mode === "validate" ? "Sample pack selected. Run the launch check." : "Sample pack selected with its change request. Edit it or analyse as is.");
   }));
   $$("[data-prod]").forEach((c) => (c.onclick = () => {
-    S.sampleProduct = c.dataset.prod; S.samplePack = null; S.files = { artwork: null, sheet: null };
+    S.sampleProduct = c.dataset.prod; S.samplePack = null; S.files = { artwork: null, sheet: null, request: null };
     if (S.mode === "revise") S.emailText = "";
     viewHome(m); $("#start").scrollIntoView({ block: "start" });
     toast(S.mode === "validate" ? "Benchmark product selected. Run the launch check." : "Benchmark product selected. Describe a change, or switch to Validate.");
   }));
-  $("#resetFiles")?.addEventListener("click", (e) => { e.preventDefault(); S.files = { artwork: null, sheet: null }; S.sampleProduct = null; S.samplePack = null; S.emailText = null; viewHome(m); $("#start").scrollIntoView({ block: "start" }); });
+  $("#resetFiles")?.addEventListener("click", (e) => { e.preventDefault(); S.files = { artwork: null, sheet: null, request: null }; S.sampleProduct = null; S.samplePack = null; S.emailText = null; viewHome(m); $("#start").scrollIntoView({ block: "start" }); });
   $("#hGo").onclick = () => { if (S.mode === "revise") S.emailText = $("#hPrompt").value; analyse(); };
   $$("[data-home]").forEach((b) => (b.onclick = () => { S.mode = b.dataset.home.endsWith("validate") ? "validate" : "revise"; viewHome(m); $("#start").scrollIntoView({ behavior: "smooth" }); }));
   const cmp = $("#cmp");
@@ -638,6 +753,14 @@ function viewUnderstand(m) {
         ${hidden.length ? `<div class="card" style="border-color:#f3c3c3"><div class="card-h"><h3>Hidden text found</h3><span class="chip fail">${hidden.length}</span></div>
           <div class="card-b small">${hidden.map((e) => `<div data-focus="${e.id}" style="cursor:pointer;margin-bottom:6px">“${esc(e.text.slice(0, 90))}” <span class="muted">· ${esc(e.location)}</span></div>`).join("")}
           <div class="muted tiny">Present in the file but covered by an opaque shape drawn later. OCR would miss it; plain text extraction would report it as visible copy.</div></div></div>` : ""}
+        ${st.harness?.trace ? `<div class="card"><div class="card-h"><h3>How this brief was built</h3>
+          <span class="chip outline">${st.harness.trace.calls} AI calls · ${st.harness.trace.elapsed}s</span></div>
+          <div class="card-b"><ol class="trace">${st.harness.trace.stages.filter((x) => x.status !== "pending").map((x) => `<li class="${x.status}">
+            <b>${esc(x.title)}</b><span class="muted tiny">${x.status === "skipped" ? "skipped" : (x.ms < 1000 ? x.ms + " ms" : (x.ms / 1000).toFixed(1) + " s") + (x.calls ? ` · ${x.calls} AI` : " · code")}</span>
+            <div class="small">${esc(x.summary)}</div>${x.items?.length ? `<details><summary class="tiny">details</summary><ul>${x.items.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>` : ""}</li>`).join("")}</ol>
+          ${st.harness.judged_out?.length ? `<div class="tiny muted" style="margin-top:8px"><b>Dropped by the judge:</b> ${st.harness.judged_out.map((x) => esc(`${x.element}: ${(x.reason || "").replace(/^dropped:\s*/, "")}`)).join(" · ")}</div>` : ""}
+          ${st.harness.uncovered?.length ? `<div class="banner" style="margin-top:8px">Not turned into a change: ${st.harness.uncovered.map((a) => "“" + esc(a.quote) + "”").join(", ")}. Check the brief or rephrase.</div>` : ""}
+          </div></div>` : ""}
       </div></div></div>`;
   const legend = `<span><i style="background:#2a66d9"></i>Ingredients</span><span><i style="background:#0e7490"></i>Nutrition</span><span><i style="background:#c026d3"></i>Claims</span><span><i style="background:#11865a"></i>Marks (vision)</span><span><i style="background:#cf3b3b"></i>Hidden</span>`;
   const v = new Viewer($("#vU"), { id: "u", src: src("v1"), height: 660, legend, onPick: (_, el) => el && focusEl(v, el) });

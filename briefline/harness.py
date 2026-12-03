@@ -57,6 +57,7 @@ class Trace:
             s = self.stages.setdefault(stage, {"id": stage, "title": stage, "about": "", "status": "pending", "summary": "",
                                                "items": [], "ms": 0, "calls": 0, "tokens": 0})
             s["status"], s["summary"] = "running", summary
+            self._current = stage
             self._t0[stage] = time.time()
             self._log0[stage] = len(self.client.log) if self.client else 0
         self._emit()
@@ -68,10 +69,14 @@ class Trace:
             if items is not None:
                 s["items"] = [str(x) for x in items][:12]
             s["ms"] = int((time.time() - self._t0.get(stage, time.time())) * 1000)
+            fell_back = []
             if self.client:
                 new = self.client.log[self._log0.get(stage, len(self.client.log)):]
                 s["calls"] = len(new)
                 s["tokens"] = sum((x.get("input_tokens") or 0) + (x.get("output_tokens") or 0) for x in new)
+                fell_back = [x for x in new if "fallback" in (x.get("note") or "") and x.get("provider") != "mock"]
+        for x in fell_back:  # honest about degraded answers: the user sees it while it runs
+            self.note(f"AI call “{x['task']}” was rate-limited or failed; a rule-based fallback was used", "warn")
         self._emit()
 
     def skip(self, stage: str, why: str):
@@ -83,7 +88,8 @@ class Trace:
     def note(self, text: str, kind: str = "info"):
         """A live finding for the feed ("Matched “honey” → Ingredient list · Back panel")."""
         with self.lock:
-            self.feed.append({"t": round(time.time() - self.started, 1), "text": text, "kind": kind})
+            self.feed.append({"t": round(time.time() - self.started, 1), "text": text, "kind": kind,
+                              "stage": getattr(self, "_current", "")})
             self.feed = self.feed[-40:]
         self._emit()
 

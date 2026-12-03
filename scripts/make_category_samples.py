@@ -239,12 +239,74 @@ def pharma():
     doc.save(OUT / "NovaGen_Zelvora_10mg_30tab_Carton.pdf", garbage=3, deflate=True)
 
 
+# ------------------------------------------------------------------------------------- toy box
+def toy():
+    """Pebble Pals light-up robot: button cells with no ingestion warning, Bluetooth with no FCC line."""
+    doc, pg, xs, ys, oc = carton("Pebble Pals Robo Buddy box", [150, 230, 150, 230],
+                                 ["Left side panel", "Front panel", "Right side panel", "Back panel"], 1)
+    sky, ink = (0.14, 0.45, 0.85), (0.1, 0.1, 0.2)
+    pg.draw_rect(pymupdf.Rect(xs[2], ys[1], xs[3], ys[2]), color=None, fill=(0.93, 0.96, 1.0))
+    x0, y0, x1, y1 = panel_rect(xs, ys, 1, 18)
+    box(pg, (x0, y0 + 10, x1, y0 + 40), "PEBBLE PALS", 22, "B", 1, sky)
+    box(pg, (x0, y0 + 50, x1, y0 + 80), "Robo Buddy", 20, "R", 1, ink)
+    box(pg, (x0, y0 + 90, x1, y0 + 108), "Light-up, app-connected robot", 11, "R", 1, ink)
+    box(pg, (x0, y0 + 200, x1, y0 + 216), "Colour: OCEAN BLUE", 10, "B", 1, sky)
+    box(pg, (x0, y1 - 60, x1, y1 - 44), "Ages 3+", 12, "B", 0, ink)
+    box(pg, (x0, y1 - 36, x1, y1 - 8), "WARNING: CHOKING HAZARD - Small parts. Not for children under 3 yrs.", 7.5, "B", 0, ink)
+    x0, y0, x1, y1 = panel_rect(xs, ys, 0, 16)
+    box(pg, (x0, y0 + 40, x1, y0 + 70), "Robo Buddy · OCEAN BLUE", 9, "B", 1, sky)
+    box(pg, (x0, y0 + 90, x1, y0 + 150), "Connects by Bluetooth to the free Pebble Pals app. Requires 3 x LR44 button cell batteries (included).", 7.5, "R", 0, ink)
+    x0, y0, x1, y1 = panel_rect(xs, ys, 2, 16)
+    box(pg, (x0, y0 + 40, x1, y0 + 120), "Dance mode, light shows and 20 sound effects. Ages 3+.", 9, "R", 0, ink)
+    x0, y0, x1, y1 = panel_rect(xs, ys, 3)
+    box(pg, (x0, y0 + 10, x1, y0 + 60), "Contents: 1 robot, 3 x LR44 batteries, quick-start guide.", 8, "R", 0, ink)
+    box(pg, (x0, y0 + 70, x1, y0 + 100), "Distributed by Pebble Pals Toys LLC, 88 Harbor Way, Oakland, CA 94607", 8, "R", 0, ink)
+    box(pg, (x0, y0 + 108, x1, y0 + 122), "Made in China", 8, "R", 0, ink)
+    box(pg, (x0, y0 + 130, x1, y0 + 144), "Batch PP-2611 · 11/2026", 7, "R", 0, ink)
+    code = "08451299001"
+    code += str(gtin_check_digit(code + "0")[1])
+    barcode(pg, x0 + 20, y0 + 200, code, oc, "R", 0.95, 50)
+    doc.set_metadata({"title": "Pebble Pals Robo Buddy box (BriefLine test file, fictional brand)"})
+    doc.save(OUT / "PebblePals_RoboBuddy_ToyBox.pdf", garbage=3, deflate=True)
+
+
+# ------------------------------------------------------------------------------------- cleaner
+def cleaner():
+    """BrightNest disinfecting spray: germ-kill claim with no EPA Reg. No., no first-aid statement."""
+    doc, pg, xs, ys, oc = carton("BrightNest spray label", [130, 220, 130, 220],
+                                 ["Left side panel", "Front panel", "Right side panel", "Back panel"], 1)
+    green, ink = (0.05, 0.55, 0.35), (0.1, 0.12, 0.12)
+    x0, y0, x1, y1 = panel_rect(xs, ys, 1, 18)
+    box(pg, (x0, y0 + 20, x1, y0 + 48), "BRIGHTNEST", 22, "B", 1, green)
+    box(pg, (x0, y0 + 56, x1, y0 + 80), "Disinfecting Multi-Surface Spray", 13, "R", 1, ink)
+    box(pg, (x0, y0 + 100, x1, y0 + 118), "Fresh Linen", 12, "TI", 1, green)
+    box(pg, (x0, y0 + 150, x1, y0 + 168), "Kills 99.9% of germs", 12, "B", 1, ink)
+    box(pg, (x0, y1 - 60, x1, y1 - 44), "KEEP OUT OF REACH OF CHILDREN", 8, "B", 1, ink)
+    box(pg, (x0, y1 - 40, x1, y1 - 26), "CAUTION", 9, "B", 1, ink)
+    box(pg, (x0, y1 - 22, x1, y1 - 8), "22 FL OZ (650 mL)", 9, "R", 1, ink)
+    x0, y0, x1, y1 = panel_rect(xs, ys, 0, 16)
+    box(pg, (x0, y0 + 40, x1, y0 + 120), "Directions: spray 6 inches from surface until wet. Leave for 5 minutes, then wipe.", 7.5, "R", 0, ink)
+    x0, y0, x1, y1 = panel_rect(xs, ys, 2, 16)
+    box(pg, (x0, y0 + 40, x1, y0 + 120), "Fresh Linen scent. Safe on sealed stone, glass and laminate.", 8, "R", 0, ink)
+    x0, y0, x1, y1 = panel_rect(xs, ys, 3)
+    box(pg, (x0, y0 + 10, x1, y0 + 50), "Active ingredient: Alkyl dimethyl benzyl ammonium chloride 0.3%. Other ingredients 99.7%.", 7.5, "R", 0, ink)
+    box(pg, (x0, y0 + 60, x1, y0 + 110), "PRECAUTIONARY STATEMENTS: Hazards to humans. CAUTION: causes moderate eye irritation. "
+        "Avoid contact with eyes.", 7.5, "R", 0, ink)
+    box(pg, (x0, y0 + 120, x1, y0 + 150), "Distributed by BrightNest Home Inc., 400 Lake St, Chicago, IL 60607", 7.5, "R", 0, ink)
+    code = "08451277001"
+    code += str(gtin_check_digit(code + "0")[1])
+    barcode(pg, x0 + 20, y0 + 200, code, oc, "R", 0.95, 50)
+    doc.set_metadata({"title": "BrightNest disinfecting spray label (BriefLine test file, fictional brand)"})
+    doc.save(OUT / "BrightNest_Disinfecting_Spray_Label.pdf", garbage=3, deflate=True)
+
+
 def thumbs():
     from PIL import Image
     dst = ROOT / "web" / "assets" / "packs"
     dst.mkdir(parents=True, exist_ok=True)
     for key, name in (("perfume", "MaisonVelours_Nocturne_EDP_50mL_Carton.pdf"), ("shoebox", "Strideform_AeroPace3_ShoeBox.pdf"),
-                      ("rx", "NovaGen_Zelvora_10mg_30tab_Carton.pdf")):
+                      ("rx", "NovaGen_Zelvora_10mg_30tab_Carton.pdf"), ("toy", "PebblePals_RoboBuddy_ToyBox.pdf"),
+                      ("cleaner", "BrightNest_Disinfecting_Spray_Label.pdf")):
         pix = pymupdf.open(OUT / name)[0].get_pixmap(dpi=36)
         Image.frombytes("RGB", (pix.width, pix.height), pix.samples).save(dst / f"{key}.jpg", "JPEG", quality=82, optimize=True)
 
@@ -253,5 +315,7 @@ if __name__ == "__main__":
     perfume()
     shoes()
     pharma()
+    toy()
+    cleaner()
     thumbs()
     print(sorted(p.name for p in OUT.iterdir()))

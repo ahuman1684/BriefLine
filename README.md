@@ -11,6 +11,40 @@ BriefLine reads the current artwork PDF and a change email. It then:
 - applies the approved changes to the artwork in the pack's own fonts;
 - re-reads the draft and runs a launch-readiness check before anything goes to print.
 
+## A staged harness, not one big prompt
+
+A single prompt that reads the email, finds the elements and decides the knock-ons fails in ways nobody can
+see. BriefLine splits the work into narrow steps. Each step has one job: code where code can do it, one focused
+model call where it cannot, and a code check after every model answer. The web app shows every step live while
+it runs (status, time, model calls, what it found) and keeps the trace in the workspace as an audit.
+
+| Step | Who | What it does | Check after it |
+|---|---|---|---|
+| Read | code | Vector text, fonts, layers, panels; OCR or vision for images | — |
+| Product type | code | Picks the rule pack from the pack and the sheet | evidence shown, user can override |
+| Plan | AI | Splits the request into atomic asks with verbatim quotes | every quote must be in the request |
+| Extract | AI | Typed changes with old/new values, with the asks as a checklist | quotes verified; rule backstop for quantities and recipes |
+| Coverage | code + AI | Every ask must be served by a change; a focused call repairs each gap | re-audited after repair; gaps shown to the user |
+| Ground | code + AI | Search ranks candidate elements; the model only picks among them | id must be a candidate; copied text must be printed there |
+| Rules | code | Knock-ons with citations for the product type | — |
+| Critics | AI ×2 | Regulatory critic and consistency critic, separate briefs | ids and cells must exist; no repeats of rule rows or each other |
+| Judge | AI | Keeps only suggestions the artwork supports | code drops empty or placeholder suggestions first |
+| Fit, guidance | code + AI | Dry-run in the pack's fonts, then designer instructions | — |
+
+This follows the prompt-chaining and evaluator patterns in Anthropic's
+[Building effective agents](https://www.anthropic.com/research/building-effective-agents), and
+retrieve-then-select for linking to known elements (as in LLM entity-linking work). `BRIEFLINE_HARNESS=single`
+runs the old one-call path so both can be measured on the same answer keys.
+
+## Inputs in any form
+
+- **Artwork:** PDF (2–4 pages imposed on one sheet), Illustrator saved PDF-compatible, SVG (kept vector), PNG,
+  JPG, WEBP, TIFF (multi-page: first page). EPS and native files get a message saying how to export them.
+- **Change request:** typed text, an e-mail file (.eml; quoted history is dropped and its attachments become the
+  artwork and the content sheet), Outlook .msg (optional reader), Word .docx, PDF or HTML briefs.
+- **Content sheet:** Excel with label/value pairs or a header-row table, CSV (any delimiter), JSON (nested keys
+  flattened). Every value keeps its reference for the audit.
+
 ## Any packaging, not just food
 
 The engine (reading the dieline, finding knock-ons, editing in the embedded fonts, verifying) is the same for
@@ -22,14 +56,22 @@ the content sheet, with the evidence shown, and the user can override it in the 
 | Food & beverage | 21 CFR 101, FALCPA, USDA organic, GS1 | %DV and calories, servings × size, allergens, "no added sugar" vs ingredients |
 | Cosmetics & fragrance | 21 CFR 701 / 740, MoCRA, GS1 | mL vs fl oz arithmetic, missing adverse-event contact, flammability warning for alcohol-based products |
 | Pharmaceutical | 21 CFR 201 / 207.35, DSCSA, GS1 | NDC format and consistency on every panel, UPC that encodes the NDC, Rx only, lot/expiry, strength on every panel, OTC inactive-ingredient order |
+| Dietary supplements | 21 CFR 101.36 / 101.93, 21 U.S.C. 379aa-1 | Supplement Facts, "dietary supplement" identity, adverse-event contact, FDA disclaimer for structure/function claims |
+| Household chemicals | FHSA 16 CFR 1500, FIFRA 40 CFR 156 | signal word, "Keep out of reach of children", first aid, EPA Reg. No. for germ-kill claims |
 | General merchandise | 19 CFR 134, FTC, GS1 | country of origin, GTIN check digits, style and colour consistent across panels and with the product sheet |
+
+Conditional rules apply to any pack when their trigger is printed: button or coin batteries (16 CFR 1263),
+wireless devices (FCC), toys for small children (choking hazard, CPSIA tracking label), Prop 65, aerosols,
+germ-kill claims (EPA registration), "recyclable" (FTC Green Guides), "Made in USA" (16 CFR 323) and textile
+fibre content (16 CFR 303).
 
 Knock-ons follow the category. A new strength changes every panel that states it, plus the NDC product code
 and the GTIN. A new pack count keeps the blister layout adding up (3 × 10 → 9 × 10). A new colourway changes the
 end label and the side panel, syncs the product sheet and raises a new-GTIN question.
 
-Three sample packs with fictional brands and planted errors ship with the app (`samples/categories`, built by
-`scripts/make_category_samples.py`): an eau de parfum carton, a running-shoe box and an Rx tablet carton.
+Five sample packs with fictional brands and planted errors ship with the app (`samples/categories`, built by
+`scripts/make_category_samples.py`): an eau de parfum carton, a running-shoe box, an Rx tablet carton, a children's
+light-up toy box and a disinfecting spray label.
 
 ## Two ways to use it
 

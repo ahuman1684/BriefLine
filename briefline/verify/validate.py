@@ -107,7 +107,8 @@ def cv_checks(pdf: str, art: Artwork, changed_ids: set[str] | None = None) -> tu
             if h:
                 f("Net quantity type size", "pass" if h >= need else "fail",
                   f"Net quantity is {h * 25.4:.1f} mm tall; a {area:.0f} sq in front panel needs {need * 25.4:.1f} mm",
-                  cite={"cosmetics": "21 CFR 701.13(i)", "pharma": "21 CFR 201.62(i)", "general": "16 CFR 500.21"}.get(
+                  cite={"cosmetics": "21 CFR 701.13(i)", "pharma": "21 CFR 201.62(i)", "general": "16 CFR 500.21",
+                        "household": "16 CFR 500.21"}.get(
                       cat, "21 CFR 101.105(i)"), element_ids=[e.id])
     for e in art.elements:
         if e.hidden or e.kind in ("logo", "barcode", "hidden_text"):

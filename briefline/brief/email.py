@@ -61,6 +61,9 @@ def heuristic_extract(email: str) -> dict:
             changes.append({"type": "barcode", "old_text": "", "new_text": "", "quote": s,
                             "details": "New barcode to follow; leave empty for now"})
             used = True
+        for m in ([] if quotes else re.finditer(r"\b(?:becomes?|is now|use|uses|to)\s+(?:the\s+)?([A-Z][\w' -]{1,40}?)\s+instead of\s+(?:the\s+)?([A-Z][\w' -]{1,40}?)(?=[,.;]|\s+and\s|$)", s)):
+            changes.append({"type": "copy_replace", "old_text": m.group(2).strip(), "new_text": m.group(1).strip(), "quote": s, "details": ""})
+            used = True
         if (not used or spans) and not quotes and re.search(r"\b(chang|updat|mov|switch|replac)\w*", low):
             # every "<field> from X to Y" clause: "the strength from 10 mg to 20 mg throughout, and the pack size from ..."
             for m in re.finditer(r"\bfrom\s+(.+?)\s+to\s+(.+?)(?=\s+(?:throughout|everywhere|on (?:all|every) panels?)\b|"
@@ -115,8 +118,9 @@ def verify_quote(quote: str, email: str) -> bool:
 def extract_changes(email: str, client: LLMClient, asks_checklist: str = "") -> tuple[list[RequestedChange], list[str]]:
     user = f"Email from the product team:\n\n{email.strip()}"
     if asks_checklist:  # from the planning step: every ask must end up in at least one change
-        user += ("\n\nCHECKLIST: the request contains these asks. Cover each one with at least one change "
-                 "(an ask may need several):\n" + asks_checklist)
+        user += ("\n\nCHECKLIST: the request contains these asks. Cover each ask that requests a change on the pack "
+                 "(an ask may need several changes). Do not create changes the request does not ask for, such as "
+                 "barcode or code changes for something a team will only confirm later:\n" + asks_checklist)
     res = client.run("extract_changes", EXTRACT_SYSTEM, user,
                      EXTRACT_TOOL, mock_key=mock_key_for(email), fallback=lambda: heuristic_extract(email))
     raw = _merge_remove_add(list(res.data.get("changes", [])))

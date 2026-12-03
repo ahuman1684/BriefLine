@@ -165,7 +165,7 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
            cite="21 CFR 101.9(c)(6)(iii)", element_ids=nfp_ids)
     # --- allergens
     alg = next(iter(art.of_kind("allergen")), None)
-    present = d.allergens_in(ing_text) if cat_key == "food" else {}
+    present = d.allergens_in(ing_text) if cat_key in ("food", "supplements") else {}
     if present:
         stmt = alg.text.lower() if alg else ""
         for grp, terms in present.items():
@@ -203,6 +203,10 @@ def run_checks(art: Artwork, sheet: ContentSheet | None = None) -> list[Finding]
             _f(F, "Front-of-pack nutrition format", "review",
                "Badges use EU style (kJ, “Salt”) on a US pack; US labels declare sodium", element_ids=[b.id])
     _category_checks(F, art, sheet, cat_key, all_text, ing_text, items)
+    for rule, ok, why in cats.conditional_findings(all_text, cat_key):  # rules any pack can trigger
+        _f(F, rule.name, "pass" if ok else ("review" if art.raster else rule.severity),
+           f"{rule.name}: present" if ok else rule.message, cite=rule.cite,
+           evidence=f"Applies because the pack says “{why}”")
     # --- content sheet vs artwork
     if sheet:
         f = sheet.get("UPC / Barcode") or next((x for x in sheet.fields if re.search(r"\b(upc|gtin|ean|barcode)\b", x.label, re.I)), None)

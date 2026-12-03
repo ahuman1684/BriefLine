@@ -1,0 +1,12 @@
+{"artwork": "samples/categories/BrightNest_Disinfecting_Spray_Label.pdf", "category": "household",
+ "rows": [
+  {"label": "Front scent", "current": "^Fresh Linen$", "new": "Citrus Grove"},
+  {"label": "Side panel scent", "current": "Fresh Linen scent", "new": "Citrus Grove scent"},
+  {"label": "Net contents in fl oz and mL", "element": "Net contents", "new": "32 FL OZ \\(946 mL\\)"},
+  {"label": "New GTIN", "element": "GTIN"},
+  {"label": "Bottle fit", "element": "Carton"}
+ ],
+ "questions": [{"label": "GTIN supplier", "text": "GTIN"}, {"label": "Bottle fit", "text": "carton|fit"}],
+ "must_not": [{"label": "No food allergen row", "element": "Allergen"}, {"label": "Active ingredient untouched", "current": "Active ingredient"}],
+ "findings": [{"label": "Germ-kill claim without EPA Reg. No.", "check": "EPA registration", "message": "EPA"},
+              {"label": "No first-aid statement", "check": "Required statement", "message": "First-aid"}]}

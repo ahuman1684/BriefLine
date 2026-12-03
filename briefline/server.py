@@ -40,6 +40,10 @@ PACKS = {
                 "brand": "Strideform AeroPace 3"},
     "rx": {"name": "Prescription drug carton", "category": "pharma", "art": "NovaGen_Zelvora_10mg_30tab_Carton.pdf",
            "sheet": None, "email": "c3_rx_strength.txt", "brand": "NovaGen Zelvora 10 mg"},
+    "toy": {"name": "Children's toy box", "category": "general", "art": "PebblePals_RoboBuddy_ToyBox.pdf",
+            "sheet": None, "email": "c4_toy_colour.txt", "brand": "Pebble Pals Robo Buddy"},
+    "cleaner": {"name": "Disinfecting spray label", "category": "household", "art": "BrightNest_Disinfecting_Spray_Label.pdf",
+                "sheet": None, "email": "c5_cleaner_scent.txt", "brand": "BrightNest Multi-Surface Spray"},
 }
 PACK_EMAILS = ROOT / "eval" / "categories" / "emails"
 BENCH = ROOT / "samples" / "benchmark"
