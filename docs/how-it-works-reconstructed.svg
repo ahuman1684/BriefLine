@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 838" width="1000" height="838" role="img" aria-labelledby="t d">
+<title id="t">How it works: from change request to launch verdict</title>
+<desc id="d">A two-tier process map. Email, artwork PDF and content sheet are extracted and analysed using deterministic regulatory rules and an LLM-assisted knock-on review. Questions and findings feed a human-reviewed revision brief. Only approved changes are applied to the PDF, which is then independently verified before a Ready, Needs sign-off or Blocked verdict is issued with evidence.</desc>
+<defs>
+  <marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+    <path d="M0 0.5 L8 4 L0 7.5 Z" fill="#6b9bd1"/>
+  </marker>
+</defs>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #9ba2ac; }
+  .n { font-size: 18px; font-weight: 600; fill: #ebe7df; }
+  .nb { font-size: 20px; font-weight: 600; fill: #ebe7df; }
+  .d { font-size: 14px; }
+  .dp { font-size: 14px; fill: #ebe7df; }
+  .i { font-size: 13.5px; font-style: italic; fill: #7c848f; }
+  .lab { font-size: 13.5px; font-weight: 600; fill: #c9c5be; }
+  .stg { font-size: 13.5px; font-weight: 600; fill: #9ba2ac; }
+  .num { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12.5px; font-weight: 500; }
+  .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; fill: #727a85; }
+  .bar { stroke: #7d858f; stroke-width: 2; }
+  .hair { stroke: #2a313a; stroke-width: 1; }
+  .flow { fill: none; stroke: #6b9bd1; stroke-width: 1.4; stroke-linejoin: round; }
+  .dot { fill: #6b9bd1; }
+  .gate { stroke: #d4955f; stroke-width: 1.5; }
+  .gh { stroke: #d4955f; stroke-opacity: .45; stroke-width: 1; }
+</style>
+<rect x="0.5" y="0.5" width="999" height="837" rx="6" fill="#0f1216" stroke="#252b34"/>
+
+<!-- Key -->
+<line x1="712" y1="22" x2="712" y2="36" class="bar"/><text x="724" y="34" class="mono">Deterministic code</text>
+<line x1="868" y1="22" x2="868" y2="36" class="bar" stroke-dasharray="3 3"/><text x="880" y="34" class="mono">LLM-assisted</text>
+
+<!-- Stage headers -->
+<text x="40" y="72" class="stg"><tspan fill="#6b9bd1" class="num">01</tspan><tspan dx="10">Extract</tspan></text>
+<line x1="40" y1="82" x2="340" y2="82" class="hair"/>
+<text x="385" y="72" class="stg"><tspan fill="#6b9bd1" class="num">02</tspan><tspan dx="10">Analyse</tspan></text>
+<line x1="385" y1="82" x2="915" y2="82" class="hair"/>
+
+<!-- Extraction inputs -->
+<text x="40" y="132" class="n">Email</text>
+<line x1="40" y1="145" x2="40" y2="163" class="bar" stroke-dasharray="3 3"/>
+<text x="54" y="159" class="d">LLM extracts the requested changes.</text>
+<line x1="40" y1="173" x2="40" y2="208" class="bar"/>
+<text x="54" y="189" class="d">Every quote is verified against the</text>
+<text x="54" y="207" class="d">email by code.</text>
+
+<text x="40" y="252" class="n">Artwork PDF</text>
+<line x1="40" y1="265" x2="40" y2="301" class="bar"/>
+<text x="54" y="281" class="d">Vector reader extracts panels,</text>
+<text x="54" y="299" class="d">elements, fonts and hidden text.</text>
+
+<text x="40" y="346" class="n">Content sheet</text>
+<line x1="40" y1="359" x2="40" y2="377" class="bar"/>
+<text x="54" y="375" class="d">Parsed into individual cells.</text>
+
+<!-- Analysis -->
+<text x="385" y="204" class="i">Run side by side. Neither replaces the other.</text>
+<text x="385" y="252" class="n">Rules engine</text>
+<line x1="385" y1="265" x2="385" y2="301" class="bar"/>
+<text x="399" y="281" class="d">FDA, GS1 and FALCPA rules,</text>
+<text x="399" y="299" class="d">implemented as code.</text>
+
+<text x="385" y="346" class="n">Knock-on review</text>
+<line x1="385" y1="359" x2="385" y2="413" class="bar" stroke-dasharray="3 3"/>
+<text x="399" y="375" class="d">LLM finds dependent changes the</text>
+<text x="399" y="393" class="d">rules miss. IDs are checked and</text>
+<text x="399" y="411" class="d">nothing is auto-approved.</text>
+
+<!-- Artwork and content feed analysis -->
+<path d="M345 246 H381" class="flow" marker-end="url(#ah)"/>
+<path d="M345 340 H381" class="flow" marker-end="url(#ah)"/>
+<line x1="362" y1="246" x2="362" y2="340" class="flow"/>
+<circle cx="362" cy="246" r="2.6" class="dot"/><circle cx="362" cy="340" r="2.6" class="dot"/>
+
+<!-- Analysis convergence to questions -->
+<path d="M655 246 H684" class="flow"/>
+<path d="M655 340 H684" class="flow"/>
+<line x1="684" y1="246" x2="684" y2="340" class="flow"/>
+<circle cx="684" cy="246" r="2.6" class="dot"/><circle cx="684" cy="340" r="2.6" class="dot"/>
+<path d="M684 293 H704" class="flow" marker-end="url(#ah)"/>
+<text x="710" y="299" class="n">Questions</text>
+<text x="710" y="322" class="d">Open points from the findings</text>
+<text x="710" y="340" class="d">of both reviews.</text>
+
+<!-- Email requested changes and questions into gate -->
+<text x="385" y="118" class="lab">Requested changes</text>
+<path d="M345 126 H948 V449" class="flow" marker-end="url(#ah)"/>
+<path d="M810 352 V449" class="flow" marker-end="url(#ah)"/>
+
+<!-- Human approval gate -->
+<rect x="40" y="452" width="920" height="138" fill="#d4955f" fill-opacity="0.045"/>
+<text x="40" y="443" class="mono">Proposals only. The artwork is untouched.</text>
+<line x1="40" y1="452" x2="960" y2="452" class="gate"/>
+<line x1="40" y1="590" x2="960" y2="590" class="gate"/>
+<text x="56" y="479" class="stg"><tspan fill="#d4955f" class="num">03</tspan><tspan dx="10" fill="#d4955f">Human review</tspan></text>
+<text x="56" y="514" class="nb">Revision brief</text>
+<path d="M340 508 H214" class="flow" marker-end="url(#ah)"/>
+<text x="354" y="513" class="dp">LLM designer guidance and row-level Q&amp;A</text>
+<line x1="56" y1="532" x2="944" y2="532" class="gh"/>
+<text x="56" y="562" class="n">Accept</text><text x="56" y="581" class="d">applied as proposed</text>
+<line x1="236" y1="544" x2="236" y2="582" class="gh"/>
+<text x="252" y="562" class="n">Edit</text><text x="252" y="581" class="d">applied as revised</text>
+<line x1="432" y1="544" x2="432" y2="582" class="gh"/>
+<text x="448" y="562" class="n">Reject</text><text x="448" y="581" class="d">left unchanged</text>
+<line x1="672" y1="544" x2="672" y2="582" stroke="#d4955f" stroke-width="2"/>
+<text x="686" y="560" class="dp">No change is applied until a person has</text>
+<text x="686" y="579" class="dp">accepted, edited or rejected it.</text>
+
+<!-- Execution tier -->
+<text x="960" y="608" class="mono" text-anchor="end">Approved changes only. From here the PDF can change.</text>
+<path d="M270 590 V648" class="flow" marker-end="url(#ah)"/>
+
+<text x="40" y="638" class="stg"><tspan fill="#6b9bd1" class="num">04</tspan><tspan dx="10">Apply and verify</tspan></text>
+<line x1="40" y1="648" x2="735" y2="648" class="hair"/>
+<text x="765" y="638" class="stg"><tspan fill="#6b9bd1" class="num">05</tspan><tspan dx="10">Release decision</tspan></text>
+<line x1="765" y1="648" x2="960" y2="648" class="hair"/>
+<text x="765" y="668" class="mono">each issued with evidence</text>
+
+<text x="40" y="690" class="n">Apply engine</text>
+<line x1="40" y1="703" x2="40" y2="757" class="bar"/>
+<text x="54" y="720" class="d">Content-stream surgery, then</text>
+<text x="54" y="738" class="d">typesetting in the fonts already</text>
+<text x="54" y="756" class="d">embedded in the PDF.</text>
+<text x="40" y="786" class="i">The only step that edits the PDF.</text>
+
+<path d="M300 685 H404" class="flow" marker-end="url(#ah)"/>
+<text x="352" y="675" class="lab" text-anchor="middle">Draft v2 PDF</text>
+
+<text x="415" y="690" class="n">Verify</text>
+<line x1="415" y1="703" x2="415" y2="757" class="bar"/>
+<text x="429" y="720" class="d">Re-read the v2 PDF</text><text x="596" y="720" class="d">Type size</text>
+<text x="429" y="738" class="d">Pixel-diff containment</text><text x="596" y="738" class="d">Contrast</text>
+<text x="429" y="756" class="d">Barcode decode</text><text x="596" y="756" class="d">Regulatory rules</text>
+<text x="415" y="786" class="i">Checked independently of the apply step.</text>
+
+<!-- Verdict outcomes -->
+<path d="M727 685 H742" class="flow"/>
+<line x1="742" y1="685" x2="742" y2="781" class="flow"/>
+<circle cx="742" cy="685" r="2.6" class="dot"/>
+<path d="M742 685 H762" class="flow" marker-end="url(#ah)"/>
+<line x1="771" y1="672" x2="771" y2="710" stroke="#56b36e" stroke-width="3"/>
+<text x="785" y="690" class="n">Ready</text><text x="785" y="710" class="d">Checks pass.</text>
+<path d="M742 738 H762" class="flow" marker-end="url(#ah)"/>
+<line x1="771" y1="720" x2="771" y2="758" stroke="#d7a53b" stroke-width="3"/>
+<text x="785" y="738" class="n">Needs sign-off</text><text x="785" y="758" class="d">A person must approve.</text>
+<path d="M742 786 H762" class="flow" marker-end="url(#ah)"/>
+<line x1="771" y1="768" x2="771" y2="806" stroke="#e0574f" stroke-width="3"/>
+<text x="785" y="786" class="n">Blocked</text><text x="785" y="806" class="d">Launch cannot proceed.</text>
+</svg>
