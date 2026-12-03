@@ -19,6 +19,7 @@ from .export.brief import audit_json, brief_pdf, brief_xlsx, validation_pdf
 from .ingest.convert import UploadError, to_pdf
 from .ingest.sheet import read_sheet, write_sheet_updates
 from .llm.client import LLMClient
+from .harness import Trace
 from .pipeline import Session
 from .verify import cv
 from .verify.validate import validate_only, verify
@@ -105,6 +106,10 @@ def _row_dict(r, guidance):
 
 
 def _state(st: dict) -> dict:
+    if st.get("job") == "running":
+        raise HTTPException(409, "Still analysing; follow /progress.")
+    if st.get("job") == "error":
+        raise HTTPException(400, st["session"].trace.error or "The analysis failed.")
     s: Session = st["session"]
     b = s.brief()
     st["brief"] = b
@@ -123,6 +128,9 @@ def _state(st: dict) -> dict:
         "email": s.email, "changes": [c.model_dump() for c in b.changes], "notes": b.ai_notes,
         "rows": rows, "questions": [q.model_dump() for q in b.questions],
         "keep": [k.model_dump() for k in b.keep], "findings": [f.model_dump() for f in b.findings],
+        "harness": {"mode": s.harness, "asks": s.asks, "links": s.links, "uncovered": getattr(s, "uncovered", []),
+                    "judged_out": [{"element": x.get("element"), "new": x.get("new"), "reason": x.get("judge")} for x in s.judged_out],
+                    "trace": s.trace.snapshot() if s.trace else None},
         "category": {"key": b.category, "label": b.category_label, "evidence": b.category_evidence,
                      "source": b.category_source},
         "llm": {"log": log, "totals": totals},
@@ -160,7 +168,8 @@ def set_category(sid: str, payload: dict):
     st = _get(sid)
     key = str(payload.get("category", "auto"))
     s: Session = st["session"]
-    s.set_category(key if key in ("food", "cosmetics", "pharma", "general") else "auto")
+    from .categories import CATEGORIES
+    s.set_category(key if key in CATEGORIES else "auto")
     if st.get("mode") == "validate":
         _validate(st)
     else:
@@ -178,21 +187,40 @@ def sample_products():
 @app.post("/api/session")
 def create(request: Request, email: str = Form(""), artwork: UploadFile | None = File(None),
            sheet: UploadFile | None = File(None), mode: str = Form("revise"), sample_product: str = Form(""),
-           sample_pack: str = Form(""), category: str = Form("auto"), x_passcode: str | None = Header(None)):
+           sample_pack: str = Form(""), category: str = Form("auto"), stream: str = Form(""),
+           request_file: UploadFile | None = File(None), x_passcode: str | None = Header(None)):
     ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
     _rate_limit(ip)
     _cleanup()
     email = (email or "").strip()
     mode = "validate" if mode == "validate" else "revise"
+    from .ingest.inputs import SHEET_EXT, read_request, route_attachments
+    att_art = att_sheet = None
+    req_note = ""
+    if request_file is not None and request_file.filename:  # .eml, .msg, .docx, .pdf brief, .txt
+        try:
+            text, atts, what = read_request(request_file.filename, request_file.file.read())
+        except UploadError as e:
+            raise HTTPException(400, str(e))
+        email = (email + "\n\n" + text).strip() if email else text
+        att_art, att_sheet, other = route_attachments(atts)
+        req_note = f"Request read from {what}." + (f" Artwork taken from the attachment {att_art[0]}." if att_art else "") + (
+            f" Content sheet taken from the attachment {att_sheet[0]}." if att_sheet else "") + (
+            f" Not used: {', '.join(other)}." if other else "")
     if mode == "revise" and len(email) < 10:
         raise HTTPException(400, "Describe the change (at least a sentence), or paste the email from your product team.")
-    if len(email) > 8000:
-        raise HTTPException(400, "The change request is too long (8,000 characters max).")
+    if len(email) > 12000:
+        raise HTTPException(400, "The change request is too long (12,000 characters max).")
     sid = uuid.uuid4().hex[:10]
     d = RUNS / sid
     d.mkdir(parents=True)
-    art_path, sheet_path = d / "v1.pdf", d / "sheet.xlsx"
-    info = {"kind": "pdf", "note": "", "sample": False}
+    sheet_name = sheet.filename if sheet is not None and sheet.filename else (att_sheet[0] if att_sheet else "sheet.xlsx")
+    sheet_ext = Path(sheet_name).suffix.lower()
+    if sheet_ext not in SHEET_EXT:
+        sheet_ext = ".xlsx"
+    art_path, sheet_path = d / "v1.pdf", d / f"sheet{sheet_ext}"
+    info = {"kind": "pdf", "note": req_note, "sample": False}
+    has_art = (artwork is not None and artwork.filename) or att_art
     try:
         bench = ""
         if sample_product:
@@ -202,7 +230,7 @@ def create(request: Request, email: str = Form(""), artwork: UploadFile | None =
         pack = PACKS.get(sample_pack) if sample_pack else None
         if sample_pack and not pack:
             raise UploadError("Unknown sample pack.")
-        if pack and not (artwork is not None and artwork.filename):
+        if pack and not has_art:
             shutil.copy(PACKS_DIR / pack["art"], art_path)
             info["sample"] = f"pack:{sample_pack}"
             if pack["sheet"] and not (sheet is not None and sheet.filename):
@@ -215,20 +243,26 @@ def create(request: Request, email: str = Form(""), artwork: UploadFile | None =
             info["sample"] = bench
         elif artwork is not None and artwork.filename:
             info.update(to_pdf(artwork.file.read(), artwork.filename, art_path))
+        elif att_art:
+            note = info["note"]
+            info.update(to_pdf(att_art[1], att_art[0], art_path))
+            info["note"] = (note + " " + info["note"]).strip()
         else:
             shutil.copy(SAMPLE_ART, art_path)
             info["sample"] = True
         if bench or (pack and not (sheet is not None and sheet.filename)):
             pass
-        elif sheet is not None and sheet.filename:
-            data = sheet.file.read()
+        elif (sheet is not None and sheet.filename) or att_sheet:
+            data = sheet.file.read() if sheet is not None and sheet.filename else att_sheet[1]
             if len(data) > 10 * 1024 * 1024:
                 raise UploadError("The content sheet is larger than 10 MB.")
             sheet_path.write_bytes(data)
             try:
                 read_sheet(str(sheet_path))
+            except UploadError:
+                raise
             except Exception:
-                raise UploadError("The content sheet must be an .xlsx workbook.")
+                raise UploadError("The content sheet must be an Excel workbook (.xlsx), CSV or JSON.")
         elif info["sample"] is True:
             shutil.copy(SAMPLE_SHEET, sheet_path)
         else:
@@ -236,43 +270,90 @@ def create(request: Request, email: str = Form(""), artwork: UploadFile | None =
     except UploadError as e:
         shutil.rmtree(d, ignore_errors=True)
         raise HTTPException(400, str(e))
-    category = category if category in ("food", "cosmetics", "pharma", "general") else "auto"
-    s = Session(str(art_path), str(sheet_path) if sheet_path else None, email, _client(x_passcode), category=category)
+    from .categories import CATEGORIES
+    category = category if category in CATEGORIES else "auto"
+    client = _client(x_passcode)
+    s = Session(str(art_path), str(sheet_path) if sheet_path else None, email, client, category=category,
+                trace=Trace(mode, client))
+    st = {"sid": sid, "dir": d, "session": s, "title": Path(art_path).stem, "input": info, "mode": mode, "job": "running"}
+    if stream:  # answer at once; the page polls /progress and shows each stage as it runs
+        with LOCK:
+            SESSIONS[sid] = st
+        threading.Thread(target=_run_job, args=(st,), daemon=True).start()
+        return {"sid": sid, "job": "running", "progress": s.trace.snapshot()}
     try:
-        s.load()
-        if mode == "revise":
-            s.analyse()
+        _work(st)
     except RuntimeError as e:
         shutil.rmtree(d, ignore_errors=True)
         raise HTTPException(400, str(e))
+    with LOCK:
+        SESSIONS[sid] = st
+        if len(SESSIONS) > 300:
+            SESSIONS.pop(next(iter(SESSIONS)))
+    return _state(st)
+
+
+def _run_job(st: dict):
+    try:
+        _work(st)
+        st["job"] = "done"
+        st["session"].trace.finish()
+    except Exception as e:  # shown on the loading screen; the session stays for a retry
+        st["job"] = "error"
+        st["session"].trace.finish(str(e) if isinstance(e, (RuntimeError, UploadError)) else f"Something went wrong: {e}")
+
+
+def _work(st: dict):
+    s: Session = st["session"]
+    mode, info = st["mode"], st["input"]
+    s.load()
+    if mode == "revise":
+        s.analyse()
     info["raster"] = s.art.raster
     if s.art.raster:
         info["note"] = (info["note"] + " " if info["note"] else "") + \
             "Image artwork: text was read by OCR, edits are applied as patches and must be re-made in the native file."
     if not [e for e in s.art.elements if not e.hidden]:
         info["note"] = (info["note"] + " " if info["note"] else "") + "No readable text was found on the artwork."
-    st = {"sid": sid, "dir": d, "session": s, "title": _title(s), "input": info, "mode": mode}
-    with LOCK:
-        SESSIONS[sid] = st
-        if len(SESSIONS) > 300:
-            SESSIONS.pop(next(iter(SESSIONS)))
+    st["title"] = _title(s)
     if mode == "validate":
         _validate(st)
     else:
         _guidance(st)
-    return _state(st)
+    st["job"] = "done"
+
+
+@app.get("/api/session/{sid}/progress")
+def progress(sid: str):
+    st = _get(sid)
+    snap = st["session"].trace.snapshot()
+    return {"sid": sid, "job": st.get("job", "done"), "progress": snap}
 
 
 def _validate(st: dict):
     s: Session = st["session"]
     d: Path = st["dir"]
+    T = s.trace
+    T.start("checks", "Running the rule pack and the approved-content match")
     rep = validate_only(s.artwork_path, s.art, s.sheet, s.sheet_path)
+    rules_f = rep.after
+    T.done("checks", f"{sum(f.status == 'pass' for f in rules_f)} passed, {sum(f.status == 'fail' for f in rules_f)} failed, "
+           f"{sum(f.status == 'review' for f in rules_f)} for review",
+           [f"{'✗' if f.status == 'fail' else '?'} {f.check}: {f.message[:70]}" for f in rules_f if f.status != "pass"])
+    for f in [f for f in rules_f if f.status == "fail"][:6]:
+        T.note(f"{f.check}: {f.message[:70]}", "bad")
+    T.start("cv", "Decoding the barcode and measuring type")
+    bc = rep.barcode or {}
+    T.done("cv", (f"Barcode {bc.get('pretty')} decoded" if bc.get("ok") else "Barcode not decoded" if bc else "No barcode")
+           + f"; {len(rep.cv)} print measurements", [f"{f.check}: {f.message[:70]}" for f in rep.cv])
+    T.start("report", "Marking findings on the proof")
     n = annotate_findings(s.artwork_path, str(d / "proof_marked.pdf"), rep.after + rep.cv, s.art)
     rd = rep.model_dump()
     validation_pdf(str(d / "launch_check.pdf"), st["title"], rd)
     audit_json(str(d / "audit.json"), {"title": st["title"], "mode": "validate", "report": rd})
     st["report"] = dict(rd, apply={}, removed={}, marked=n)
     st["applied"] = True
+    T.done("report", f"{n} findings numbered on the proof; verdict: {rep.verdict.headline}")
     st["downloads"] = [{"file": "launch_check.pdf", "label": "Launch-check report (PDF)"},
                        {"file": "proof_marked.pdf", "label": "Artwork with numbered findings"},
                        {"file": "audit.json", "label": "Audit trail (JSON)"}]
@@ -294,18 +375,26 @@ def _title(s: Session) -> str:
 def _guidance(st: dict):
     """Dry-run apply to measure fit, then ask the LLM for designer guidance with that context."""
     s: Session = st["session"]
+    T = s.trace
     b = s.brief()
     rows = [r.model_copy() for r in b.rows]
     for r in rows:
         if r.status == "pending":
             r.status = "accepted"
+    T.start("fit", "Dry-run of every edit in the pack's own fonts")
     try:
         res = Applier(s.artwork_path, s.art).run(rows, str(st["dir"] / "_dryrun.pdf"))
         fits = {x.row_id: {"mode": x.mode, "note": x.note, "size_pt": x.size} for x in res}
     except Exception as e:  # never block the brief on the dry run
         fits = {"error": str(e)}
     st["fits"] = fits
+    modes = [v.get("mode") for v in fits.values() if isinstance(v, dict)]
+    T.done("fit", f"{sum(m in ('exact_font', 'stand_in_font') for m in modes)} edits fit, "
+           f"{sum(m == 'marked_only' for m in modes)} designer notes",
+           [f"{k}: {v.get('note', '')[:70]}" for k, v in fits.items() if isinstance(v, dict)][:10])
+    T.start("guidance", "Writing instructions for the designer")
     st["guidance"] = design_guidance(b.rows, s.art, fits, s.email, s.client)
+    T.done("guidance", f"Instructions for {len(st['guidance'])} rows")
 
 
 @app.get("/api/session/{sid}")
@@ -367,15 +456,16 @@ def apply(sid: str):
     annotate(str(v2), str(d / "v2_marked.pdf"), b.rows, s.art, results)
     annotate(str(v1), str(d / "redline.pdf"), b.rows, s.art, None)
     sheet_v2 = d / "content_sheet_v2.xlsx"
-    if s.sheet_path:
+    xl = s.sheet_path if s.sheet_path and s.sheet_path.lower().endswith((".xlsx", ".xlsm")) else None
+    if xl:
         updates = {r.apply_params["ref"]: r.apply_params.get("value", r.new) for r in b.rows
                    if r.status in ("accepted", "edited") and r.apply_mode == "sheet_only" and r.apply_params.get("ref")}
         write_sheet_updates(s.sheet_path, str(sheet_v2), updates)
     report, art2 = verify(str(v1), str(v2), s.art, b.rows, results, s.sheet,
-                          (s.sheet_path, str(sheet_v2)) if s.sheet_path else None)
+                          (s.sheet_path, str(sheet_v2)) if xl else None)
     downloads = [("v2_marked.pdf", "Draft v2 artwork (with review marks)"), ("v2.pdf", "Draft v2 artwork (clean)"),
                  ("redline.pdf", "Redline proof of the current artwork")]
-    if s.sheet_path:
+    if xl:
         downloads.append(("content_sheet_v2.xlsx", "Content sheet v2"))
     vr = {rc.row_id: rc.status for rc in report.rows}
     brief_xlsx(str(d / "revision_brief.xlsx"), b, st.get("guidance", {}), vr)

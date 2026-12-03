@@ -112,8 +112,12 @@ def verify_quote(quote: str, email: str) -> bool:
     return False
 
 
-def extract_changes(email: str, client: LLMClient) -> tuple[list[RequestedChange], list[str]]:
-    res = client.run("extract_changes", EXTRACT_SYSTEM, f"Email from the product team:\n\n{email.strip()}",
+def extract_changes(email: str, client: LLMClient, asks_checklist: str = "") -> tuple[list[RequestedChange], list[str]]:
+    user = f"Email from the product team:\n\n{email.strip()}"
+    if asks_checklist:  # from the planning step: every ask must end up in at least one change
+        user += ("\n\nCHECKLIST: the request contains these asks. Cover each one with at least one change "
+                 "(an ask may need several):\n" + asks_checklist)
+    res = client.run("extract_changes", EXTRACT_SYSTEM, user,
                      EXTRACT_TOOL, mock_key=mock_key_for(email), fallback=lambda: heuristic_extract(email))
     raw = _merge_remove_add(list(res.data.get("changes", [])))
     # Backstop: recipe and pack-size facts found by the rule parser but missed by the model are added

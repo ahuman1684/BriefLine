@@ -1,4 +1,6 @@
-"""Normalise uploads: PDFs pass through (first page used); images become a one-page PDF."""
+"""Normalise artwork uploads to one PDF page: PDF and PDF-compatible .ai pass through (2-4 pages imposed),
+SVG converts as vector, images (PNG, JPG, WEBP, TIFF incl. multi-page) become a one-page PDF.
+Native or PostScript files get a clear message saying how to export them."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,9 +20,28 @@ def to_pdf(data: bytes, filename: str, out: Path) -> dict:
         raise UploadError("The file is larger than 25 MB.")
     ext = Path(filename or "").suffix.lower()
     info = {"kind": "pdf", "pages": 1, "note": ""}
+    if ext in (".eps", ".ps") or data[:4] == b"%!PS":
+        raise UploadError("EPS/PostScript is not read directly. Export the artwork as PDF (PDF/X) from your design tool.")
+    if ext in (".indd", ".psd", ".cdr"):
+        raise UploadError(f"{ext} is a native design file. Export it as PDF (PDF/X) and upload that.")
+    if ext == ".ai" and not data.lstrip()[:5].startswith(b"%PDF"):
+        raise UploadError("This Illustrator file was saved without PDF compatibility. Re-save with "
+                          "‘Create PDF Compatible File’ on, or export as PDF.")
+    if ext == ".svg" or data.lstrip()[:5] in (b"<?xml", b"<svg ") and b"<svg" in data[:2000]:
+        try:
+            svg = pymupdf.open(stream=data, filetype="svg")
+            pdf = pymupdf.open("pdf", svg.convert_to_pdf())  # vector paths and text stay vector
+        except Exception as e:
+            raise UploadError(f"The SVG could not be read ({e}).")
+        info["kind"] = "svg"
+        pdf.save(str(out), garbage=1, deflate=True)
+        return info
     if ext in IMAGE_TYPES or data[:4] in (b"\x89PNG", b"\xff\xd8\xff\xe0", b"\xff\xd8\xff\xe1", b"RIFF"):
         try:
             img = pymupdf.open(stream=data, filetype=IMAGE_TYPES.get(ext, "png"))
+            if img.page_count > 1:  # multi-page TIFF: first page
+                info["note"] = f"The image has {img.page_count} pages; the first is used."
+                img.select([0])
             pdf = pymupdf.open("pdf", img.convert_to_pdf())
         except Exception as e:
             raise UploadError(f"The image could not be read ({e}).")
@@ -29,7 +50,8 @@ def to_pdf(data: bytes, filename: str, out: Path) -> dict:
         try:
             pdf = pymupdf.open(stream=data, filetype="pdf")
         except Exception:
-            raise UploadError("The artwork must be a PDF or an image (PNG, JPG, WEBP, TIFF).")
+            raise UploadError("The artwork must be a PDF, an Illustrator file saved PDF-compatible, an SVG, "
+                              "or an image (PNG, JPG, WEBP, TIFF).")
         if pdf.needs_pass:
             raise UploadError("The PDF is password-protected.")
         if pdf.page_count == 0:

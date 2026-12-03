@@ -105,7 +105,8 @@ class RequestedChange(BaseModel):
     quote: str = ""
     details: str = ""
     quote_verified: bool = False
-    source: str = "email"  # email | ai
+    source: str = "email"  # email | ai | backstop | repair
+    target_id: str = ""  # printed element this change edits, when grounding resolved it
 
 
 class BriefRow(BaseModel):

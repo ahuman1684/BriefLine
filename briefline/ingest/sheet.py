@@ -11,6 +11,22 @@ def _s(v) -> str:
 
 
 def read_sheet(path: str) -> ContentSheet:
+    """Any content sheet: label/value workbooks, header-row tables, CSV or JSON (see ingest/inputs.py)."""
+    low = path.lower()
+    if low.endswith(".csv") or low.endswith(".json"):
+        from .inputs import read_csv, read_json
+        data = open(path, "rb").read()
+        return read_csv(data, path) if low.endswith(".csv") else read_json(data, path)
+    pairs = _read_pairs(path)
+    if len(pairs.fields) < 4:  # maybe a table: labels across the first row, the product below
+        from .inputs import xlsx_table_fields
+        table = xlsx_table_fields(path)
+        if len(table) > len(pairs.fields):
+            return ContentSheet(path=path, fields=table)
+    return pairs
+
+
+def _read_pairs(path: str) -> ContentSheet:
     wb = openpyxl.load_workbook(path, data_only=True)
     fields: list[SheetField] = []
     for ws in wb.worksheets:

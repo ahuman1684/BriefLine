@@ -636,6 +636,9 @@ class Builder:
 
     def copy_change(self, c: RequestedChange):
         el, score = self.find_text(c.old_text) if c.old_text else (None, 0)
+        hinted = self.art.by_id(c.target_id) if c.target_id else None
+        if hinted and not hinted.hidden and (not el or score < 0.6 or el.id != hinted.id and score < 0.9):
+            el, score = hinted, max(score, 0.7)  # grounding picked it among search candidates; text checked by code
         if c.type == "copy_add" or not c.old_text:
             said = f"{c.quote} {c.details}".lower()
             named = next((p.name for p in self.art.panels if p.row == "main" and
@@ -774,6 +777,8 @@ class Builder:
 
     def other(self, c: RequestedChange):
         el, score = self.find_text(c.old_text) if c.old_text else (None, 0)
+        if c.target_id and self.art.by_id(c.target_id) and score < 0.6:
+            el, score = self.art.by_id(c.target_id), 0.7
         self.row(element=KIND_LABEL.get(el.kind, "Text") if el and score > 0.6 else "Other change",
                  current=el.text if el and score > 0.6 else c.old_text, new=c.new_text or c.details,
                  location=el.location if el and score > 0.6 else "To be confirmed", reason=c.details or "Requested.",

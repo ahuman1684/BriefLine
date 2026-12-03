@@ -131,3 +131,92 @@ MARKS_TOOL = {
         "additionalProperties": False,
     },
 }
+
+
+# ------------------------------------------------------------------ staged harness: one narrow job per call
+
+ASK_KINDS = ["copy", "formula", "quantity", "code", "claim", "regulatory", "layout", "question", "other"]
+
+PLAN_SYSTEM = """You split a packaging change request into its atomic asks. You do not interpret them yet.
+
+Rules:
+- One ask per distinct thing the sender wants changed, added, removed or checked on the pack.
+- quote: copy, verbatim, the shortest clause of the request that carries the ask.
+- kind: copy (wording), formula (ingredients, recipe, materials), quantity (net weight, volume, count, size),
+  code (barcode, GTIN, NDC, style, SKU, model), claim (claims, certifications, logos), regulatory (warnings,
+  mandatory statements), layout (position, colour, font, image), question (the sender asks something),
+  other.
+- has_new_value: true only when the request states the new value or wording.
+- Greetings, sign-offs, timing and people are not asks; put useful context (deadlines, who supplies what)
+  in context_notes.
+Never invent asks."""
+
+PLAN_TOOL = {
+    "name": "submit_plan",
+    "description": "Submit the atomic asks found in the request.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "asks": {"type": "array", "items": {"type": "object", "properties": {
+                "quote": {"type": "string"}, "summary": {"type": "string"},
+                "kind": {"type": "string", "enum": ASK_KINDS}, "has_new_value": {"type": "boolean"}},
+                "required": ["quote", "summary", "kind", "has_new_value"], "additionalProperties": False}},
+            "context_notes": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["asks", "context_notes"],
+        "additionalProperties": False,
+    },
+}
+
+GROUND_SYSTEM = """You link each requested change to the printed element it refers to on a packaging artwork.
+
+For every change you get a short list of candidate elements (id, panel, kind, text), found by search.
+Pick the one element the change refers to, or "none" when no candidate fits. Then copy, character for
+character, the exact part of that element's text that the change replaces (old_exact). If the whole element
+is replaced, copy the whole text. Never write text that is not in the element."""
+
+GROUND_TOOL = {
+    "name": "submit_links",
+    "description": "Submit the element each change refers to.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"links": {"type": "array", "items": {"type": "object", "properties": {
+            "change_id": {"type": "string"}, "element_id": {"type": "string"}, "old_exact": {"type": "string"},
+            "why": {"type": "string"}}, "required": ["change_id", "element_id", "old_exact", "why"],
+            "additionalProperties": False}}},
+        "required": ["links"],
+        "additionalProperties": False,
+    },
+}
+
+CONSISTENCY_SYSTEM = """You are a packaging proof-reader. A product team changed some information on a pack.
+Your only job: find OTHER places on the same pack, or in its content sheet, that state the same fact in a
+different form and would now disagree (a size in a spray line, a strength in a side-panel title, a colour
+in a product name, a count in a layout sentence, a claim that repeats an ingredient, a sheet cell).
+
+Rules:
+- Each item names an element_id from the inventory, or a content-sheet cell as "sheet:<cell>".
+- Skip anything the rule engine rows already cover.
+- current: the element's text as printed. new: the corrected text, only if it follows with certainty from
+  the requested changes; otherwise leave new empty and ask in "question".
+- At most 5 items. An empty list is a good answer when the pack is already consistent."""
+
+JUDGE_SYSTEM = """You review AI suggestions for a packaging revision brief before a designer sees them.
+
+For each suggestion decide:
+- keep: it names a real consequence of the requested changes, supported by the element text it cites.
+- drop: it repeats another row, is generic advice, invents values, or does not follow from the changes.
+Give a one-line reason. Be strict: a designer's time is expensive, but never drop a real regulatory risk."""
+
+JUDGE_TOOL = {
+    "name": "submit_verdicts",
+    "description": "Submit a verdict for each suggestion.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"verdicts": {"type": "array", "items": {"type": "object", "properties": {
+            "index": {"type": "integer"}, "verdict": {"type": "string", "enum": ["keep", "drop"]},
+            "reason": {"type": "string"}}, "required": ["index", "verdict", "reason"], "additionalProperties": False}}},
+        "required": ["verdicts"],
+        "additionalProperties": False,
+    },
+}

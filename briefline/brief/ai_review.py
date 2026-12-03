@@ -26,7 +26,8 @@ def _inventory(art: Artwork) -> str:
 
 
 def ai_impacts(changes: list[RequestedChange], art: Artwork, sheet: ContentSheet | None, rule_rows: list[BriefRow],
-               email: str, client: LLMClient, category: str = "") -> tuple[list[dict], list[str]]:
+               email: str, client: LLMClient, category: str = "", system: str = IMPACT_SYSTEM,
+               task: str = "impact_review", prior: list[dict] | None = None) -> tuple[list[dict], list[str]]:
     cat = cats.get(category or cats.category_of(art, sheet))
     user = (
         f"PRODUCT CATEGORY\n{cat.label} ({cat.examples})\nRules that apply: {cat.regulations}\n\n"
@@ -36,7 +37,10 @@ def ai_impacts(changes: list[RequestedChange], art: Artwork, sheet: ContentSheet
                                               for f in (sheet.fields if sheet else [])], ensure_ascii=False)
         + "\n\nROWS ALREADY FOUND BY THE RULE ENGINE\n" + json.dumps(
             [{"element": r.element, "element_ids": r.element_ids, "new": r.new} for r in rule_rows], ensure_ascii=False))
-    res = client.run("impact_review", IMPACT_SYSTEM, user, IMPACT_TOOL, mock_key=mock_key_for(email), reasoning=True,
+    if prior:
+        user += "\n\nSUGGESTIONS ALREADY MADE BY ANOTHER REVIEWER (do not repeat)\n" + json.dumps(
+            [{"element_id": p.get("element_id"), "new": p.get("new")} for p in prior], ensure_ascii=False)
+    res = client.run(task, system, user, IMPACT_TOOL, mock_key=mock_key_for(email), reasoning=True,
                      fallback=lambda: {"impacts": [], "notes": []})
     kept, dropped = [], 0
     ids = {e.id for e in art.elements}
@@ -58,10 +62,14 @@ def ai_impacts(changes: list[RequestedChange], art: Artwork, sheet: ContentSheet
                 dup = True  # same code (GTIN / NDC) already flagged on this element
         if eid.startswith("sheet:"):  # content-sheet cells the rules already update
             dup = dup or any(str(r.apply_params.get("ref", "")).endswith("!" + eid[6:]) for r in rule_rows)
+        for p in prior or []:  # the other critic already said it
+            if p.get("element_id") == eid and (d.similarity(str(p.get("new", "")), str(it.get("new", ""))) > 0.6
+                                               or d.similarity(str(p.get("element", "")), str(it.get("element", ""))) > 0.6):
+                dup = True
         if not ok or dup:
             dropped += 1
             continue
-        kept.append(it)
+        kept.append(dict(it, critic=task))
     client.log[-1]["note"] = (client.log[-1].get("note", "") + f" · kept {len(kept)}, dropped {dropped} (unknown element or duplicate)").strip(" ·")
     return kept, list(res.data.get("notes", []))
 
@@ -74,7 +82,9 @@ def ai_rows(impacts: list[dict], art: Artwork, start: int, answers: dict[str, st
         rid = f"R{start + i}"
         rows.append(BriefRow(id=rid, element=it.get("element") or (el.kind if el else eid), current=it.get("current", ""),
                              new=it.get("new", ""), location=el.location if el else f"Content sheet, cell {eid[6:]}",
-                             reason=it.get("reason", ""), source_kind="ai", source_ref="AI review (check before accepting)",
+                             reason=it.get("reason", ""), source_kind="ai", source_ref={"impact_review": "AI regulatory critic", "impact_consistency": "AI consistency critic"}.get(
+                                 it.get("critic", ""), "AI review") + (f" · judge: {it['judge'][:90]}" if it.get("judge") else "")
+                             + " (check before accepting)",
                              origin="ai_suggestion", rule_id="AI", element_ids=[eid] if el else [],
                              apply_mode="note_only", confidence=it.get("confidence", "medium")))
         if it.get("question"):
