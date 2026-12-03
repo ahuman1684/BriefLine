@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1040" viewBox="0 0 1200 1040" role="img" aria-labelledby="title desc">
+<title id="title">BriefLine workflow: from packaging change request to verified artwork</title>
+<desc id="desc">BriefLine reads an email, artwork and content sheet. It extracts requested changes, checks artwork elements and product-specific rules, and uses focused AI reviews with code validation. Findings become a revision brief where a person accepts, edits or rejects every row. Only approved changes are applied. The resulting PDF is independently checked before a Ready, Needs sign-off or Blocked verdict. A separate validation mode checks existing artwork without a revision email.</desc>
+<defs>
+  <marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0 L8 4.5 L0 9 Z" fill="#718096"/></marker>
+  <marker id="blueArrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0 L8 4.5 L0 9 Z" fill="#3976a8"/></marker>
+  <marker id="amberArrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0 L8 4.5 L0 9 Z" fill="#b47737"/></marker>
+  <style>
+    text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:#263344}
+    .eyebrow{font-size:12px;font-weight:700;letter-spacing:1.5px;fill:#64748b}
+    .stage{font-size:14px;font-weight:700;letter-spacing:.4px;fill:#40536a}
+    .stageNo{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:700;fill:#3976a8}
+    .heading{font-size:19px;font-weight:700;fill:#1f2d3d}
+    .subhead{font-size:15px;font-weight:650;fill:#263344}
+    .body{font-size:13.5px;fill:#596779}
+    .small{font-size:12px;fill:#687789}
+    .tiny{font-size:10.5px;fill:#718096;letter-spacing:.2px}
+    .card{fill:#fff;stroke:#d9e0e7;stroke-width:1.2}
+    .soft{fill:#f0f4f7;stroke:#dce4eb;stroke-width:1}
+    .code{fill:#edf4f8;stroke:#c8dbe8;stroke-width:1.2}
+    .ai{fill:#f2eff8;stroke:#d9cfe9;stroke-width:1.2}
+    .human{fill:#fbf4e9;stroke:#e7d3b7;stroke-width:1.3}
+    .output{fill:#f5f7f8;stroke:#d8e0e6;stroke-width:1.2}
+    .line{fill:none;stroke:#8795a5;stroke-width:1.5;marker-end:url(#arrow)}
+    .blueLine{fill:none;stroke:#3976a8;stroke-width:1.6;marker-end:url(#blueArrow)}
+    .amberLine{fill:none;stroke:#b47737;stroke-width:1.6;marker-end:url(#amberArrow)}
+    .dashed{stroke-dasharray:4 5}
+    .rule{stroke:#e0e5e9;stroke-width:1}
+  </style>
+</defs>
+
+<!-- Canvas -->
+<rect width="1200" height="1040" rx="12" fill="#f6f7f5"/>
+<rect x="1" y="1" width="1198" height="1038" rx="11" fill="none" stroke="#e1e5e8"/>
+
+<!-- Header -->
+<text x="42" y="39" class="eyebrow">BRIELINE  /  WORKFLOW</text>
+<text x="1158" y="39" text-anchor="end" class="tiny">REVISION MODE  ·  VALIDATE-ONLY MODE ALSO AVAILABLE</text>
+<line x1="42" y1="56" x2="1158" y2="56" class="rule"/>
+
+<!-- Stage 01 -->
+<text x="42" y="91" class="stageNo">01</text><text x="70" y="91" class="stage">INPUTS &amp; EXTRACTION</text>
+<text x="1158" y="91" text-anchor="end" class="small">Three sources, read into one shared context</text>
+
+<!-- Email card -->
+<rect x="42" y="112" width="350" height="150" rx="8" class="card"/>
+<rect x="42" y="112" width="4" height="150" rx="2" fill="#8a72b4"/>
+<text x="64" y="143" class="heading">Change request</text>
+<text x="64" y="165" class="small">EMAIL / TEXT / BRIEF</text>
+<line x1="64" y1="178" x2="370" y2="178" class="rule"/>
+<text x="64" y="201" class="body">AI plans the request and extracts typed changes.</text>
+<text x="64" y="222" class="body">Code checks verbatim quotes against the source</text>
+<text x="64" y="241" class="body">and audits whether every ask is covered.</text>
+
+<!-- Artwork card -->
+<rect x="425" y="112" width="350" height="150" rx="8" class="card"/>
+<rect x="425" y="112" width="4" height="150" rx="2" fill="#3976a8"/>
+<text x="447" y="143" class="heading">Current artwork</text>
+<text x="447" y="165" class="small">VECTOR PDF / SVG / IMAGE</text>
+<line x1="447" y1="178" x2="753" y2="178" class="rule"/>
+<text x="447" y="201" class="body">Readers extract text, panels, fonts, layers</text>
+<text x="447" y="222" class="body">and element geometry. Raster artwork uses</text>
+<text x="447" y="241" class="body">OCR / vision, with uncertain text flagged.</text>
+
+<!-- Sheet card -->
+<rect x="808" y="112" width="350" height="150" rx="8" class="card"/>
+<rect x="808" y="112" width="4" height="150" rx="2" fill="#5f8d78"/>
+<text x="830" y="143" class="heading">Approved content</text>
+<text x="830" y="165" class="small">OPTIONAL  ·  EXCEL / CSV / JSON</text>
+<line x1="830" y1="178" x2="1136" y2="178" class="rule"/>
+<text x="830" y="201" class="body">Structured into fields and individual cells.</text>
+<text x="830" y="222" class="body">Source references are retained so findings</text>
+<text x="830" y="241" class="body">can be traced back to their origin.</text>
+
+<!-- Inputs converge -->
+<path d="M217 262 V283 H600" fill="none" stroke="#8795a5" stroke-width="1.5"/>
+<path d="M600 262 V283" fill="none" stroke="#8795a5" stroke-width="1.5"/>
+<path d="M983 262 V283 H600" fill="none" stroke="#8795a5" stroke-width="1.5"/>
+<circle cx="600" cy="283" r="3" fill="#8795a5"/>
+<path d="M600 286 V302" class="line"/>
+
+<!-- Stage 02 -->
+<text x="42" y="330" class="stageNo">02</text><text x="70" y="330" class="stage">ANALYSIS &amp; CROSS-CHECKS</text>
+<text x="1158" y="330" text-anchor="end" class="small">Deterministic checks and focused AI work in parallel</text>
+
+<!-- Analysis container -->
+<rect x="42" y="350" width="1116" height="214" rx="9" fill="#fbfcfc" stroke="#dce3e8"/>
+<rect x="60" y="368" width="520" height="166" rx="7" class="code"/>
+<text x="82" y="395" class="small" fill="#3976a8" style="font-weight:700;letter-spacing:.8px">DETERMINISTIC / CODE</text>
+<text x="82" y="425" class="heading">Rules &amp; element checks</text>
+<text x="82" y="450" class="body">Product type selects the applicable rule pack from the</text>
+<text x="82" y="470" class="body">artwork and sheet; evidence is shown and can be overridden.</text>
+<line x1="82" y1="485" x2="558" y2="485" stroke="#d4e1e9"/>
+<text x="82" y="508" class="small">FDA / FALCPA  ·  USDA  ·  MoCRA  ·  DSCSA  ·  FHSA / FIFRA  ·  FTC / GS1</text>
+
+<rect x="620" y="368" width="520" height="166" rx="7" class="ai"/>
+<text x="642" y="395" class="small" fill="#8066a8" style="font-weight:700;letter-spacing:.8px">AI-ASSISTED / CONSTRAINED</text>
+<text x="642" y="425" class="heading">Coverage, grounding &amp; critics</text>
+<text x="642" y="450" class="body">AI repairs coverage gaps and grounds changes in candidate</text>
+<text x="642" y="470" class="body">artwork elements. Separate critics review regulatory and</text>
+<text x="642" y="490" class="body">consistency effects; a judge filters unsupported suggestions.</text>
+<line x1="642" y1="500" x2="1118" y2="500" stroke="#ded7e9"/>
+<text x="642" y="521" class="small">Every quote, element ID and cell reference is checked by code.</text>
+
+<!-- Analysis result line -->
+<path d="M320 564 V584 H600" fill="none" stroke="#3976a8" stroke-width="1.6"/>
+<path d="M880 564 V584 H600" fill="none" stroke="#3976a8" stroke-width="1.6"/>
+<circle cx="600" cy="584" r="3.5" fill="#3976a8"/>
+<path d="M600 588 V608" class="line"/>
+
+<!-- Stage 03 Human review -->
+<rect x="42" y="610" width="1116" height="178" rx="9" class="human"/>
+<text x="64" y="638" class="stageNo" style="fill:#a66e32">03</text>
+<text x="92" y="638" class="stage" style="fill:#8f612f">HUMAN REVIEW GATE</text>
+<text x="1136" y="638" text-anchor="end" class="small">Suggestions remain unapproved until a person decides</text>
+<text x="64" y="675" class="heading">Revision brief</text>
+<text x="64" y="699" class="body">Questions, findings and designer guidance are brought together.</text>
+<text x="64" y="719" class="body">Row-level Q&amp;A helps resolve what the system cannot know.</text>
+<line x1="64" y1="738" x2="1136" y2="738" stroke="#e6d4bd"/>
+
+<!-- decision cells -->
+<text x="64" y="765" class="subhead">Accept</text><text x="64" y="780" class="tiny">As proposed</text>
+<line x1="330" y1="748" x2="330" y2="779" stroke="#e1c9aa"/>
+<text x="356" y="765" class="subhead">Edit</text><text x="356" y="780" class="tiny">Revise before applying</text>
+<line x1="622" y1="748" x2="622" y2="779" stroke="#e1c9aa"/>
+<text x="648" y="765" class="subhead">Reject</text><text x="648" y="780" class="tiny">Leave the artwork unchanged</text>
+<line x1="900" y1="748" x2="900" y2="779" stroke="#e1c9aa"/>
+<text x="924" y="760" class="small" style="font-weight:650;fill:#8f612f">No automatic approval.</text>
+<text x="924" y="778" class="tiny">Only accepted / edited rows can proceed.</text>
+
+<!-- Gate to apply -->
+<path d="M600 788 V816" class="amberLine"/>
+
+<!-- Stage 04 and 05 -->
+<text x="42" y="846" class="stageNo">04</text><text x="70" y="846" class="stage">APPLY APPROVED CHANGES</text>
+<text x="660" y="846" class="stageNo">05</text><text x="688" y="846" class="stage">VERIFY THE DRAFT</text>
+
+<rect x="42" y="864" width="520" height="112" rx="8" class="card"/>
+<text x="64" y="894" class="heading">Apply engine</text>
+<text x="64" y="918" class="body">Applies approved edits with PDF content-stream surgery and</text>
+<text x="64" y="938" class="body">embedded-font typesetting. Image edits use patches and are flagged.</text>
+<text x="64" y="960" class="tiny">Produces a draft v2 artwork for independent verification.</text>
+
+<path d="M562 920 H640" class="blueLine"/>
+<text x="601" y="906" text-anchor="middle" class="tiny">DRAFT V2</text>
+
+<rect x="660" y="864" width="498" height="112" rx="8" class="output"/>
+<text x="682" y="894" class="heading">Independent verification</text>
+<text x="682" y="918" class="body">Re-read v2  ·  pixel-diff containment  ·  barcode decode</text>
+<text x="682" y="938" class="body">Type size  ·  contrast  ·  product-specific rules</text>
+<text x="682" y="960" class="tiny">A change outside an approved area can block release.</text>
+
+<!-- verdict strip -->
+<path d="M909 976 V991" class="line"/>
+<rect x="42" y="992" width="1116" height="34" rx="6" fill="#edf1f3" stroke="#dce3e8"/>
+<text x="60" y="1014" class="small" style="font-weight:700">LAUNCH VERDICT</text>
+<circle cx="240" cy="1009" r="5" fill="#39845b"/><text x="253" y="1014" class="small" style="font-weight:650">Ready</text>
+<circle cx="405" cy="1009" r="5" fill="#bd8737"/><text x="418" y="1014" class="small" style="font-weight:650">Needs sign-off</text>
+<circle cx="625" cy="1009" r="5" fill="#bd5c55"/><text x="638" y="1014" class="small" style="font-weight:650">Blocked</text>
+<text x="1138" y="1014" text-anchor="end" class="tiny">Each verdict is supported by evidence.</text>
+
+</svg>
