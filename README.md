@@ -126,66 +126,9 @@ The draft v2 PDF is then re-read and checked:
 
 ## How it works
 
-```mermaid
-flowchart TD
-    %% ---------- Inputs ----------
-    E["📧 <b>Email</b>"]
-    P["📄 <b>Artwork PDF</b>"]
-    S["📊 <b>Content sheet</b>"]
-
-    E --> L1["<b>LLM: requested changes</b><br/>each quote verified against the email by code"]
-    P --> V["<b>Vector reader</b><br/>panels · elements · fonts · hidden text"]
-    S --> C["<b>Cell parser</b><br/>content sheet cells"]
-
-    %% ---------- Analysis ----------
-    subgraph ANALYSIS["Analysis"]
-        direction LR
-        R["<b>Rules engine</b><br/>FDA · GS1 · FALCPA as code"]
-        L2["<b>LLM review</b><br/>knock-on changes the rules missed<br/><i>ids checked, never auto-approved</i>"]
-    end
-
-    V --> R
-    C --> R
-    V --> L2
-    C --> L2
-
-    %% ---------- Review ----------
-    R --> Q["<b>Questions</b>"]
-    L2 --> Q
-    Q --> B["<b>Revision brief</b><br/>accept / edit / reject"]
-    L1 --> B
-    G["LLM designer guidance<br/>+ row Q&A"] -.-> B
-
-    %% ---------- Output ----------
-    B --> A["<b>Apply engine</b><br/>content-stream surgery +<br/>typesetting in the embedded fonts"]
-    A --> D["<b>Draft v2 PDF</b>"]
-    D --> VF["<b>Verify</b><br/>re-read v2 · pixel diff containment · barcode decode<br/>type size · contrast · rules"]
-
-    VF --> OK["✅ <b>Ready</b>"]
-    VF --> SO["⚠️ <b>Needs sign-off</b>"]
-    VF --> BL["⛔ <b>Blocked</b>"]
-
-    %% ---------- Styling ----------
-    classDef input fill:#1f6feb,stroke:#58a6ff,color:#fff,stroke-width:1px
-    classDef llm fill:#8957e5,stroke:#bc8cff,color:#fff,stroke-width:1px
-    classDef code fill:#238636,stroke:#3fb950,color:#fff,stroke-width:1px
-    classDef human fill:#9e6a03,stroke:#d29922,color:#fff,stroke-width:1px
-    classDef out fill:#30363d,stroke:#8b949e,color:#fff,stroke-width:1px
-    classDef ok fill:#238636,stroke:#3fb950,color:#fff
-    classDef warn fill:#9e6a03,stroke:#d29922,color:#fff
-    classDef bad fill:#da3633,stroke:#f85149,color:#fff
-
-    class E,P,S input
-    class L1,L2,G llm
-    class V,C,R,A,VF code
-    class Q,B human
-    class D out
-    class OK ok
-    class SO warn
-    class BL bad
-```
-
-**Legend:** 🔵 inputs · 🟣 LLM steps · 🟢 deterministic code · 🟠 human review · ⚪ artifact
+<p align="center">
+  <img src="docs/how-it-works.svg" alt="Pipeline: email, artwork PDF and content sheet flow through rules and LLM review into a revision brief, then apply, verify and a launch verdict" width="900">
+</p>
 
 ### Engineering, not an LLM wrapper
 
