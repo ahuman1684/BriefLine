@@ -7,12 +7,12 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: BRIEFLINE_PROVIDER
-        value: mock            # set to deepseek once DEEPSEEK_API_KEY is added
-      - key: DEEPSEEK_API_KEY
-        sync: false
+        value: gemini          # free tier: gemini-3.5-flash-lite, 15 requests/min, 500/day
+      - key: GEMINI_API_KEY
+        sync: false            # paste your key in the Render dashboard; never commit it
       - key: BRIEFLINE_PASSCODE
-        sync: false            # optional: live AI only for ?passcode=...
+        sync: false            # optional: live AI only for visitors who open the app with ?passcode=...
       - key: BRIEFLINE_LIVE_SESSIONS_PER_DAY
-        value: "80"
+        value: "60"            # about 7 AI calls per analysis, so 60 stays under the 500/day free quota
       - key: BRIEFLINE_RATE_PER_HOUR
         value: "20"
